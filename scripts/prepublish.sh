@@ -2,19 +2,37 @@
 # Duckherd prepublish checks. Run from anywhere inside the repo: sh scripts/prepublish.sh
 #
 #   1. gitleaks (if installed): the whole history, then the working tree.
-#   2. a denylist, searched in tracked and untracked-but-not-ignored files, and in all of git history. The private list lives
-#      outside the repo: $DUCKHERD_DENYLIST, default ~/.claude/mods/duckherd-denylist.txt. Without it, a small generic check runs.
+#   2. a denylist, searched in tracked and untracked-but-not-ignored files, and (with --release-ref) in the git history reachable
+#      from the commit that will be published. The private list lives outside the repo: $DUCKHERD_DENYLIST, default
+#      ~/.claude/mods/duckherd-denylist.txt. Without it, a small generic check runs.
 #   3. file hygiene: no __pycache__, .pyc, .DS_Store, .env*, private theme files, or file over 3 MB.
 #   4. the plugin tests (`claude plugin test .`, if the claude CLI is there) and the installer tests (scripts/test-install.sh).
 #
 # Flags: --scan-only runs 1 to 3 only (what CI runs; CI runs scripts/test-install.sh as its own step). Exit 0 only when nothing failed.
+#        --release-ref <ref> also runs the denylist over `git log <ref> -p`, the history that would go public. Without it that
+#        history check is skipped, with a warning in the summary: the private dev history is expected to hold personal paths and never goes public. Run it
+#        before a public push, against the branch or commit that will be published, e.g. sh scripts/prepublish.sh --release-ref clean-release
+#        The gitleaks secret scans always cover all history, with or without the flag.
 # POSIX sh; works with macOS (BSD) and Linux tools.
 
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 scan_only=0
-[ "${1:-}" = "--scan-only" ] && scan_only=1
+release_ref=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --scan-only) scan_only=1 ;;
+    --release-ref)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo 'usage: --release-ref needs a branch or commit' >&2; exit 2; }
+      release_ref="$2"; shift ;;
+    *) echo "usage: sh scripts/prepublish.sh [--scan-only] [--release-ref <ref>]" >&2; exit 2 ;;
+  esac
+  shift
+done
+if [ -n "$release_ref" ] && ! git rev-parse --verify --quiet "$release_ref^{commit}" >/dev/null; then
+  echo "prepublish: --release-ref $release_ref is not a commit in this repo" >&2; exit 2
+fi
 
 fails=0
 warns=0
@@ -63,13 +81,18 @@ if [ -n "$pattern" ]; then
   else
     ok 'denylist: no match in files'
   fi
-  # Every commit's diff, message and author lines.
-  hist=$(git log --all -p --no-color 2>/dev/null | grep -n -a -iE -e "$pattern" | grep -viE 'noreply|example\.(com|io)|/(Users|home)/(a|x|dev|me|user|you|name|username|foo|alice|bob)([^a-z]|$)' | head -20 | cut -c1-200)
-  if [ -n "$hist" ]; then
-    fail 'denylist match in git history (first lines of git log --all -p):'
-    printf '%s\n' "$hist" | sed 's/^/        /'
+  # History: only what would be published. The private dev history is not scanned (it never goes public); pass --release-ref.
+  if [ -z "$release_ref" ]; then
+    warn 'denylist: history NOT checked (no --release-ref); before a public push run: sh scripts/prepublish.sh --release-ref <branch-or-commit>'
   else
-    ok 'denylist: no match in history'
+    # Every commit's diff, message and author lines reachable from the ref.
+    hist=$(git log "$release_ref" -p --no-color 2>/dev/null | grep -n -a -iE -e "$pattern" | grep -viE 'noreply|example\.(com|io)|/(Users|home)/(a|x|dev|me|user|you|name|username|foo|alice|bob)([^a-z]|$)' | head -20 | cut -c1-200)
+    if [ -n "$hist" ]; then
+      fail "denylist match in git history (first lines of git log $release_ref -p):"
+      printf '%s\n' "$hist" | sed 's/^/        /'
+    else
+      ok "denylist: no match in history of $release_ref"
+    fi
   fi
 fi
 

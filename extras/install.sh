@@ -12,7 +12,7 @@
 #   extras/install.sh --uninstall        remove the block again
 #
 # The rc file is copied to FILE.duckherd-backup-<time> before it is changed. Nothing else is touched:
-# Duckherd's own files stay in ~/.claude/duckherd/ (lessons, status files); delete that folder yourself if
+# Duckherd's own files stay in ~/.claude/duckherd/ (status files); delete that folder yourself if
 # you want them gone. Install and --uninstall also replace or remove a block an older version wrote.
 set -eu
 
@@ -225,7 +225,7 @@ if [ "$mode" = 'uninstall' ]; then
   cat "$tmp" > "$rc"
   rm -f "$tmp"
   echo "Removed the Duckherd block from $rc. Open a new terminal tab for it to take effect."
-  echo "Left alone: ~/.claude/duckherd/ (lessons, status files). Delete it yourself if you want it gone."
+  echo "Left alone: ~/.claude/duckherd/ (status files). Delete it yourself if you want it gone."
   exit 0
 fi
 

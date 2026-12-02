@@ -1,35 +1,35 @@
 import { atom, read, update } from 'claude-code'
-import type { ElementTable, EngineInterface, Register, SessionSendAddress } from 'claude-code'
+import type { AgentInfo, EngineInterface, Register, SessionSendAddress, TurnStepResult } from 'claude-code'
 
-import type { AgentView, Checkout, FileChange, GitView, Handoff, HelperChange, HelperFile, Lesson, LogEntry, MemoryView, Peer, PlanStep, SentMessage, Spend, Spent, Tab, TaskSpend, TaskTotal } from '../types'
+import type { AgentView, Checkout, FileChange, GitView, Handoff, HelperChange, HelperFile, MemoryView, Peer, PlanStep, SentMessage, Spend, Spent, Tab, TaskSpend, TaskTotal } from '../types'
 import {
   LEAD_COLOR,
-  DUCK_MARK,
   HELPER_COLORS,
+  colorSlot,
   modelOf,
+  pickHelperColor,
 } from './critter'
 import { projectPeers } from './sessions'
 import { digestPrompt, ordersMarker, ordersToLead, parseDigest } from './digest'
 import { FILES_SHOWN, busiest, diffArgs, dropCheckouts, helperStat, lineChanges, parseDiff, parseNumstat, parseStatus, parseWorktrees, patchCounts, shellQuote } from './changes'
 import { BREEDS, CREATURE_TICK_MS, REACT_MS, actionOfStep, duckViewDrawing, pictureOf } from './creatures'
 import type { DuckView, ThemeArt, Wear } from './creatures'
-import { clipBlock, clipText, describeCall, firstSentence, redactSecrets, stripControl, toastLine, toolLabel } from './steps'
+import { clipBlock, clipText, describeCall, firstSentence, helperTag, redactSecrets, stripControl, toastLine, toolLabel } from './steps'
 import type { ToastLog } from './steps'
 import { CMUX_FALLBACK, tabOfProcess, transcriptPath } from './terminal'
 import { DEFAULTS, homePath, readSettings } from './settings'
 import type { Settings } from './settings'
-import { THEME_FILE, candidatesIn, folderOf, helperArt, helperOfName, interleavedNames, otherInstallRoots, parseTheme } from './themes'
+import { THEME_FILE, candidatesIn, folderOf, helperArt, helperPlace, interleavedNames, otherInstallRoots, parseTheme } from './themes'
 import type { LoadedTheme } from './themes'
-import { lastAsk, leftovers, processName, parseBootedSims, parseFootprints, parseListed, parseMeminfo, parseProcesses, parseRss, parseSwap, sessionMemory, sizeText } from './memory'
+import { SIM_COMMAND, lastAsk, leftovers, processName, parseBootedSims, parseListed, parseMeminfo, parseProcesses, parseRss, parseSwap, sessionMemory, sizeText } from './memory'
 import type { Leftover, MemSession } from './memory'
 import { WATCH_SCRIPT, watchCommand } from './watch'
-import { DASHBOARD_MESSAGES_MAX, DASHBOARD_MESSAGES_MS, dashboardSnapshot, scanTree } from './dashboard'
+import { DASHBOARD_MESSAGES_MAX, DASHBOARD_MESSAGES_MS, dashboardSnapshot, scanTree, treePids } from './dashboard'
 import type { Dashboard, DashboardUse, TreeScan } from './dashboard'
-import { TOPICS, asTopic, conceptsOf, explainPrompt, ideaKey, parseLog, topicsPrompt } from './learn'
-import type { Concept } from './learn'
-import { HELPER_CHOICES, HELPER_PROMPT, LEARN_PROMPT, MODEL_NAMES, QUICK_LOOKS, clipWords, leadSection, helperLabel, modelChangeNote, retryPrompt, waitingNudge, withoutHelperTypes } from './text'
+import { SHARED_VERSION, freshShared, sharedDir, sharedWritable, staleStatusFiles } from './shared'
+import { HELPER_CHOICES, HELPER_PROMPT, LEAD_EDIT_LINES, MODEL_NAMES, QUICK_LOOKS, clipWords, leadSection, helperLabel, modelChangeNote, retryPrompt, waitingNudge, withoutHelperTypes } from './text'
 import type { HelperChoice } from './text'
-import { WARM_PING_TEXT, asKeepWarmMode, coldMessage, holdDecision, keepWarmStep, parseTtl, ttlMs, warmWanted, warmWhen } from './cache'
+import { WARM_PING_TEXT, asKeepWarmMode, coldMessage, holdDecision, keepWarmStep, parkedSince, parseTtl, ttlMs, warmLeadText, warmWanted, warmWhen } from './cache'
 import type { Held, KeepWarmMode, Ttl } from './cache'
 import {
   CHAT_EFFORT_CHOICES,
@@ -59,17 +59,20 @@ import {
   summaryPrompt,
 } from './effort'
 import type { ChatEffort, Effort } from './effort'
-import { LIMITS, asThrottleMode, assess, boostOver, boostUntil, capJudged, effectiveLevel, newWarnings, throttledEffort, warnings } from './throttle'
+import { LIMITS, assess, capJudged, effectiveLevel, newWarnings, throttledEffort, warnings } from './throttle'
 import type { Assessment, Limits, ThrottleMode, Window } from './throttle'
 import { installsOf, newerOnDisk, ownInstalls, pasteLine, restartLine, versionOf } from './update'
 import type { Installed } from './update'
-import { statusPieces } from './band'
 import type { StatusFacts } from './band'
 import { dayOf, shortTime, whenAt } from './times'
 import { addSpend, addSpent, emptySpend, joinSpend, keptTasks, spendTotal, spentOf, spentOver, spentTotal, taskTotals, taskWith, transcriptPeak, transcriptSpent, contextOf } from './spend'
 import type { Span } from './spend'
-import { FINISH_MS, TABS, drawPane } from './panel'
-import type { PanelCore } from './panel'
+import { FINISH_MS, HOLD_MS, TABS, drawPane } from './panel'
+import { checkoutVerdict, editsFiles, helperEditingIn, pathsIn } from './checkout'
+import type { CheckoutRun, Target } from './checkout'
+import { NEW_MS, PLAN_STEPS, advanceMemory, earlierStepDone, emptyMemory, foldMemory, matchStep, sharedWords } from './plans'
+import type { PlanMemory } from './plans'
+import type { PaneIO, PanelCore } from './panel'
 
 type $ = EngineInterface
 
@@ -82,24 +85,22 @@ const agents = atom({ plugin: 'duckherd', key: 'agents' } as const, [])
 const handoffs = atom({ plugin: 'duckherd', key: 'handoffs' } as const, [])
 const selectedHandoff = atom({ plugin: 'duckherd', key: 'selectedHandoff' } as const, null)
 const peers = atom({ plugin: 'duckherd', key: 'peers' } as const, [])
-const log = atom({ plugin: 'duckherd', key: 'log' } as const, [])
-const summary = atom({ plugin: 'duckherd', key: 'summary' } as const, null)
 const letters = atom({ plugin: 'duckherd', key: 'letters' } as const, 0)
 const started = atom({ plugin: 'duckherd', key: 'started' } as const, false)
 const helperModel = atom({ plugin: 'duckherd', key: 'helperModel' } as const, 'auto')
 const looks = atom({ plugin: 'duckherd', key: 'looks' } as const, 0)
+// The lead duck's one small edit of this request: the file and the changed lines so far, and the ticket of the edit that made it so.
+const leadEdited = atom({ plugin: 'duckherd', key: 'leadEdited' } as const, null as { file: string; lines: number; by: number } | null)
 const queue = atom({ plugin: 'duckherd', key: 'queue' } as const, [] as string[])
 const tellingSession = atom({ plugin: 'duckherd', key: 'tellingSession' } as const, null)
 const notifyOn = atom({ plugin: 'duckherd', key: 'notifyOn' } as const, true)
-// The duck's sounds with each note (/crew off keeps the notes, silent), and the calm ducks (/crew calm).
+// The duck's sounds with each note (/duckherd crew off keeps the notes, silent), and the calm ducks (/duckherd crew calm).
 const quackOn = atom({ plugin: 'duckherd', key: 'quackOn' } as const, true)
-// How loud: 0.6, or 0.25 after /crew quiet.
+// How loud: 0.6, or 0.25 after /duckherd crew quiet.
 const quackGain = atom({ plugin: 'duckherd', key: 'quackGain' } as const, 0.6)
 const ducksCalm = atom({ plugin: 'duckherd', key: 'ducksCalm' } as const, false)
 const ducksText = atom({ plugin: 'duckherd', key: 'ducksText' } as const, false)
 const confirmRemove = atom({ plugin: 'duckherd', key: 'confirmRemove' } as const, false)
-const topics = atom({ plugin: 'duckherd', key: 'topics' } as const, {})
-const explanations = atom({ plugin: 'duckherd', key: 'explanations' } as const, {})
 const changes = atom({ plugin: 'duckherd', key: 'changes' } as const, null)
 const changesRepo = atom({ plugin: 'duckherd', key: 'changesRepo' } as const, null)
 const changesClosed = atom({ plugin: 'duckherd', key: 'changesClosed' } as const, [])
@@ -110,6 +111,15 @@ const stopAsk = atom({ plugin: 'duckherd', key: 'stopAsk' } as const, null as st
 const messages = atom({ plugin: 'duckherd', key: 'messages' } as const, [] as SentMessage[])
 // What each task used, by its name (spend.ts).
 const taskSpend = atom({ plugin: 'duckherd', key: 'taskSpend' } as const, {} as Record<string, TaskSpend>)
+// The panel's own state (what is open, folded or picked in it), declared here too: the panel reads and writes it through paneIO.
+const selected = atom({ plugin: 'duckherd', key: 'selected' } as const, null)
+const reportOpen = atom({ plugin: 'duckherd', key: 'reportOpen' } as const, null)
+const stepsOpen = atom({ plugin: 'duckherd', key: 'stepsOpen' } as const, null)
+const picked = atom({ plugin: 'duckherd', key: 'picked' } as const, null)
+const modelsOpen = atom({ plugin: 'duckherd', key: 'modelsOpen' } as const, false)
+const checkoutsOpen = atom({ plugin: 'duckherd', key: 'checkoutsOpen' } as const, false)
+const othersOpen = atom({ plugin: 'duckherd', key: 'othersOpen' } as const, false)
+const sessionOpen = atom({ plugin: 'duckherd', key: 'sessionOpen' } as const, null as string | null)
 
 // Module variables start over on a reload; session.start rebuilds them from state.
 const tracked = new Set<string>()
@@ -117,6 +127,74 @@ const runningHelpers = new Set<string>()
 // The lead duck's Agent calls still starting, each holding a slot (by its description) until its helper runs or
 // nothing starts: so Agent calls made together count each other against the two-at-a-time limit.
 const startingHelpers = new Map<string, string>()
+// The safety rule's record of the Agent calls that start or run helpers (hooks/checkout.ts), by the call's slot: a call counts
+// while its helper runs, or while it is still starting.
+const checkoutRuns = new Map<string, CheckoutRun & { helper?: string }>()
+function activeCheckoutRuns(except: string): CheckoutRun[] {
+  for (const [slot, r] of checkoutRuns) if (!(r.helper !== undefined ? runningHelpers.has(r.helper) : startingHelpers.has(slot))) checkoutRuns.delete(slot)
+
+  return [...checkoutRuns].filter(([slot]) => slot !== except).map(([, r]) => r)
+}
+// The checkout a path is in: its git toplevel, else the folder it is in or is (outside a repo). A path that is not there yet
+// is the nearest existing folder up from it when that is in a repo, and when it is not, the first missing folder under it
+// (a brief that makes /w/new/a names /w/new, not all of /w), so a guess never widens a lock to a folder that holds other
+// repos; undefined when nothing up to a few levels exists. Only a repo is kept for the session (edits ask again and
+// again): a folder that was missing or no repo yet may be a repo a moment later, and a kept answer would lock it wrongly.
+const targetCache = new Map<string, Target>()
+// An existing folder outside any repo is kept a short while too (a helper's edits outside a repo asked two processes each
+// time), and dropped at once when a command may have made a repo (git init, clone, worktree).
+const plainCache = new Map<string, { target: Target; at: number }>()
+const PLAIN_KEPT_MS = 30000
+const MAKES_REPO = /\b(git|jj)\b[^|;&\n]*\b(init|clone|worktree)\b|\bgh\s+repo\s+(clone|create|fork)\b|\bcargo\s+(new|init)\b|\bhg\s+(init|clone)\b|\bsvn\s+checkout\b/
+async function targetOf($: $, path: string): Promise<Target | undefined> {
+  const seen = targetCache.get(path)
+  if (seen !== undefined) return seen
+  const now = await $.clock.now()
+  const plain = plainCache.get(path)
+  if (plain !== undefined && now - plain.at >= 0 && now - plain.at < PLAIN_KEPT_MS) return plain.target
+  const segs = path.split('/').filter(Boolean)
+  let found: Target | undefined
+  for (let n = segs.length; n >= 1 && n > segs.length - 8 && found === undefined; n--) {
+    const folder = `/${segs.slice(0, n).join('/')}`
+    // A file or nothing there: one folder up.
+    if ((await $.process.run(['test', '-d', folder], { timeoutMs: 5000 }).catch(() => undefined))?.exitCode !== 0) continue
+    const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd: folder, timeoutMs: 10000 }).catch(() => undefined)
+    const root = top?.exitCode === 0 ? top.stdout.trim() : ''
+    // Two or more levels missing outside a repo: the first missing folder, not the existing one that may hold other projects.
+    const missing = segs.length - n
+    found = root.startsWith('/') ? { path: root.replace(/\/+$/, ''), repo: true } : { path: missing >= 2 ? `/${segs.slice(0, n + 1).join('/')}` : folder, repo: false }
+  }
+  if (found?.repo === true) {
+    if (targetCache.size > 300) targetCache.clear()
+    targetCache.set(path, found)
+  } else if (found !== undefined && found.path === `/${segs.join('/')}`) {
+    if (plainCache.size > 300) plainCache.clear()
+    plainCache.set(path, { target: found, at: now })
+  }
+
+  return found
+}
+
+// The checkouts an Agent call's brief names: each absolute or ~ path in its description and prompt, as its checkout.
+async function declaredTargets($: $, call: { description?: unknown; prompt?: unknown }): Promise<Target[]> {
+  const text = `${typeof call.description === 'string' ? call.description : ''}\n${typeof call.prompt === 'string' ? call.prompt : ''}`
+  const out: Target[] = []
+  for (const path of pathsIn(text, home, isScratch).slice(0, 12)) {
+    const target = await targetOf($, path)
+    if (target !== undefined && !out.some(t => t.path === target.path)) out.push(target)
+  }
+
+  return out
+}
+
+// A running helper's edit: the checkout it is in joins what its start record says it edits.
+async function noteEditedCheckout($: $, helper: string, file: string) {
+  const run = checkoutRunOf.get(helper)?.[1]
+  if (run === undefined) return
+  const target = await targetOf($, file.slice(0, file.lastIndexOf('/')) || '/')
+  if (target !== undefined && !(run.observed ?? []).some(t => t.path === target.path)) run.observed = [...(run.observed ?? []), target]
+}
+
 let slotCount = 0
 // A background helper reports through its hand-back call, not its final answer.
 const handbacks = new Map<string, string>()
@@ -124,19 +202,41 @@ const handbacks = new Map<string, string>()
 let noticePending = false
 // Duckherd's prompt.compose hook ran in this process, so the lead section is in the system prompt.
 let leadComposed = false
+// The lead section is due again (leadFallback): the conversation was compacted (session.compact, or the lead duck's
+// requests carrying fewer messages than before), so a section that went with a prompt may be gone from it.
+let sectionDue = false
+let leadMessages: number | undefined
+// What Duckherd adds to a helper's report (the orders line, its test notes, the nudge to start steps not started) goes in
+// by whichever way reaches it first: the Agent call's result or the finish notice's prompt (as context), or the report's
+// session.append (in place). A hook above Duckherd's can send session.append past it, some events and not others (Claude
+// Code's security plugin does), so each report is marked once handled: `reportsHandled`, by `call:<tool_use_id>` or
+// `notice:<noticeKey>`, the latest 200.
+const reportsHandled = new Set<string>()
+function markHandled(key: string) {
+  reportsHandled.add(key)
+  for (const old of [...reportsHandled].slice(0, Math.max(0, reportsHandled.size - 200))) reportsHandled.delete(old)
+}
+// A finish notice told apart from another: its task, status, tool use and the start of its result.
+function noticeKey(text: string): string {
+  const field = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.trim().slice(0, 200) ?? ''
+
+  return ['task-id', 'status', 'tool-use-id', 'result'].map(field).join('|')
+}
+// The orders line set as context rather than above the report.
+const asContext = (line: string, where: string) => line.replace('The helper report below', `The helper report in this ${where}`)
+// The lead section went with a prompt because prompt.compose never ran (leadFallback): something above Duckherd,
+// usually Claude Code's security plugin, sends that event past user hooks. The doctor says so.
+let leadFellBack = false
 let cwd = ''
 let home = ''
 // The project's folder (the git top level) and this session's id, for the Sessions tab.
 let projectRoot = ''
 let ownSessionId = ''
 
-// Where the lessons log lives: the plugin's `lessonsFile` setting (/config), else the default under
-// Duckherd's own data folder. `~/` and a path without a leading slash both start at home.
-const LESSONS_DEFAULT = '~/.claude/duckherd/lessons.md'
-let lessonsSetting = ''
 // The settings (plugin.json userConfig), read as the plugin registers, and what comes of them.
 let settings: Settings = DEFAULTS
 let quickLooks = QUICK_LOOKS
+let leadEditLines = LEAD_EDIT_LINES
 let throttleLimits: Limits = LIMITS
 
 // Themes found outside Duckherd (hooks/themes.ts), each with the folder its file is in (for its sounds), the
@@ -144,22 +244,11 @@ let throttleLimits: Limits = LIMITS
 let themes: LoadedTheme[] = []
 let themeProblems: string[] = []
 let activeTheme: LoadedTheme | undefined
+// The "none" choice of /duckherd crew theme (alias off): no creature pictures anywhere, only the text. Kept like any theme.
+let noCreatures = false
+const NO_THEME_IDS = ['none', 'off']
 const themeFolders = new Map<string, string>()
 const themeClips = new Map<string, string>()
-
-function logPath(): string {
-  const said = lessonsSetting !== '' ? lessonsSetting : LESSONS_DEFAULT
-  if (said.startsWith('/')) return said
-
-  return `${home}/${said.replace(/^~\/?/, '')}`
-}
-
-// The same path as the person would type it, `~` for home.
-function logShown(): string {
-  const path = logPath()
-
-  return home !== '' && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
-}
 
 // A, B … Z, then AA, AB …
 function letterFor(n: number): string {
@@ -209,7 +298,7 @@ let usableNames = new Set<string>()
 // The names at work now (a helper's id to its name), and when each was last freed.
 const namesInUse = new Map<string, string>()
 const namesFreed = new Map<string, number>()
-const LEAD_TOOLS = ['mcp__duckherd__plan', 'mcp__duckherd__handoff', 'mcp__duckherd__lesson']
+const LEAD_TOOLS = ['mcp__duckherd__plan', 'mcp__duckherd__handoff']
 // The helper-name types are offered only while an Agent call or a SendMessage is being dispatched: Claude Code retypes
 // a start to one, and resumes a follow-up as one, only if it is offered then. The rest of the time they stay out of the
 // agent listing the lead duck and its helpers read (16 lines the model never needs). An Agent call's window closes as
@@ -273,9 +362,10 @@ async function loadThemes($: $) {
   }
   const saved = await $.store.get('theme').catch(() => undefined)
   const wanted = typeof saved === 'string' ? saved : settings.theme
+  noCreatures = typeof wanted === 'string' && NO_THEME_IDS.includes(wanted) && !themes.some(t => t.id === wanted)
   activeTheme = themes.find(t => t.id === wanted)
   // The drawn theme's first names become agent types too (a type must exist before a turn begins); another
-  // theme's, when /crew switches to it.
+  // theme's, when /duckherd crew switches to it.
   NAMES = [...DUCK_TYPES, ...themeTypes(activeTheme)]
 }
 
@@ -376,7 +466,7 @@ async function setNotify($: $, said: string): Promise<string> {
   return turnOn ? "Notifications on: you're told when the lead duck finishes or something needs you." : 'Notifications off.'
 }
 
-// `/crew`: the ducks' sounds (on, quiet, off; the notifications stay), calm or lively ducks, pictures or
+// `/duckherd crew`: the ducks' sounds (on, quiet, off; the notifications stay), calm or lively ducks, pictures or
 // text. Bare, it says how they are. "sounds" or "quack" before a sound word is allowed.
 async function setCrew($: $, args: string): Promise<string> {
   const said = args.trim().toLowerCase().replace(/^(?:sounds?|quack)\s+/, '')
@@ -410,9 +500,18 @@ async function setCrew($: $, args: string): Promise<string> {
   const wantsTheme = /^theme(?:s)?(?:\s+(.*))?$/.exec(said)
   const themeId = wantsTheme !== null ? (wantsTheme[1] ?? '').trim() : said
   if (wantsTheme !== null && themeId === '') {
-    return themes.length === 0 ? `Only the ducks are here: no themes found. The themesDir setting in /config adds a folder of them.${themeProblems.length > 0 ? ` Left out: ${clipText(themeProblems.join(' | '), 300)}` : ''}` : `Themes: ducks${themes.map(t => `, ${t.id}`).join('')}. Drawn now: ${activeTheme?.id ?? 'ducks'}. /crew theme <name>.`
+    return themes.length === 0 ? `Only the ducks are here: no themes found. The themesDir setting in /config adds a folder of them. Also: none (no pictures, text only; off works too)${noCreatures ? ', drawn now' : ''}.${themeProblems.length > 0 ? ` Left out: ${clipText(themeProblems.join(' | '), 300)}` : ''}` : `Themes: ducks${themes.map(t => `, ${t.id}`).join('')}, none (no pictures, text only; off works too). Drawn now: ${noCreatures ? 'none' : (activeTheme?.id ?? 'ducks')}. /duckherd crew theme <name>.`
+  }
+  if (!themes.some(t => t.id === themeId) && NO_THEME_IDS.includes(themeId)) {
+    noCreatures = true
+    activeTheme = undefined
+    await $.store.set('theme', 'none')
+    $.ui.invalidate('ui.render')
+
+    return 'No pictures now: the panel is text only. /duckherd crew theme ducks (or any theme) brings them back.'
   }
   if (themeId === 'ducks' || themes.some(t => t.id === themeId)) {
+    noCreatures = false
     activeTheme = themes.find(t => t.id === themeId)
     await $.store.set('theme', themeId)
     // Its names are registered now and taken from the next turn on.
@@ -422,19 +521,20 @@ async function setCrew($: $, args: string): Promise<string> {
 
     return activeTheme === undefined ? 'The ducks are back.' : `${activeTheme.title} now (helpers started from here on take its names).`
   }
-  if (wantsTheme !== null) return `No theme called ${themeId}. /crew theme lists them.${themeProblems.length > 0 ? ` ${themeProblems.length} left out: ${clipText(themeProblems.join(' | '), 300)}` : ''}`
-  if (said !== '') return `Type /crew on, quiet or off (sounds), calm or lively, pictures or text${themes.length > 0 ? ', theme <name>' : ''}.`
+  if (wantsTheme !== null) return `No theme called ${themeId}. /duckherd crew theme lists them.${themeProblems.length > 0 ? ` ${themeProblems.length} left out: ${clipText(themeProblems.join(' | '), 300)}` : ''}`
+  if (said !== '') return `Type /duckherd crew on, quiet or off (sounds), calm or lively, pictures or text${themes.length > 0 ? ', theme <name>' : ''}.`
   const sound = !(await read($, quackOn)) ? 'off' : (await read($, quackGain)) < 0.5 ? 'quiet' : 'on'
   const look = (await read($, ducksText)) || picturesFail ? 'text' : 'pictures'
 
-  return `The ducks: sounds ${sound}, ${(await read($, ducksCalm)) ? 'calm' : 'lively'}, drawn as ${look}${themes.length > 0 ? `, theme ${activeTheme?.id ?? 'ducks'}` : ''}. /crew on|quiet|off, calm|lively, pictures|text${themes.length > 0 ? ', theme <name>' : ''}.`
+  return `The ducks: sounds ${sound}, ${(await read($, ducksCalm)) ? 'calm' : 'lively'}, drawn as ${look}${themes.length > 0 || noCreatures ? `, theme ${noCreatures ? 'none' : (activeTheme?.id ?? 'ducks')}` : ''}. /duckherd crew on|quiet|off, calm|lively, pictures|text${themes.length > 0 ? ', theme <name>' : ''}.`
 }
 
-// The person's pick for helpers, kept for this session and remembered for the next one.
+// The person's pick for helpers, kept for this session only (a new session starts from the /config setting).
+const MODEL_KEY = 'helperModel:'
 async function setHelperModel($: $, choice: HelperChoice) {
   const was = await read($, helperModel)
   await update($, helperModel, () => choice)
-  await $.store.set('helperModel', choice)
+  await $.store.set(`${MODEL_KEY}${ownSessionId}`, { model: choice, at: await $.clock.now() }).catch(() => undefined)
   if (was !== choice) noticePending = true
 }
 
@@ -486,7 +586,7 @@ async function countRequest($: $, agentId: string | undefined, usage: { model?: 
 
     return keptTasks(next, current)
   })
-  void saveTasks($)
+  queueSpendSave($)
   if (helper !== undefined) gatherStep($, list => list.map(a => (a.id === helper.id ? { ...a, spent: addSpent(a.spent, used), tokens: spentTotal(addSpent(a.spent, used)), peakContext: Math.max(a.peakContext ?? 0, contextOf(used)) } : a)))
   addDaySpend($, at, who, model, used)
 }
@@ -495,7 +595,9 @@ async function countRequest($: $, agentId: string | undefined, usage: { model?: 
 async function countSpan($: $, name: string, span: Span) {
   const current = taskTitle(await read($, task))
   await update($, taskSpend, records => keptTasks({ ...records, [name]: taskWith(records[name], span[1], { span }) }, current))
-  void saveTasks($)
+  // A stretch of work ends with a turn or a helper's finish: its figures are kept now, with everything waiting.
+  tasksStale = true
+  await flushSpend($)
 }
 
 // The task records are kept in the store too, by session, so a session resumed after Claude Code restarts has its
@@ -526,14 +628,52 @@ function addDaySpend($: $, at: number, who: 'lead' | 'helpers', model: string, u
   const day = dayOf(at)
   const due = daySpendDue.get(day)
   daySpendDue.set(day, { at, spend: addSpend(due?.spend, who, model, used) })
-  // A write for that day is waiting already, and takes this with it.
-  if (due !== undefined) return
-  void changeDay($, at, d => {
-    const taken = daySpendDue.get(day)
-    daySpendDue.delete(day)
+  queueSpendSave($)
+}
 
-    return taken === undefined ? d : { ...d, spend: joinSpend(d.spend, taken.spend), tokens: (d.tokens ?? 0) + spendTotal(taken.spend) }
+// The day's waiting spend, written to the day's record in one change per day.
+function flushDaySpend($: $): Promise<unknown> {
+  return Promise.all(
+    [...daySpendDue].map(([day, due]) =>
+      changeDay($, due.at, d => {
+        const taken = daySpendDue.get(day)
+        daySpendDue.delete(day)
+
+        return taken === undefined ? d : { ...d, spend: joinSpend(d.spend, taken.spend), tokens: (d.tokens ?? 0) + spendTotal(taken.spend) }
+      }),
+    ),
+  )
+}
+
+// What a model request adds (the task's figures, the day's) is kept in memory at once, so the panel is live, and written to
+// the store at most every 12 s: the store file is one big JSON, and a write per request rewrote all of it twice. The first
+// request after a quiet spell is written at once; the ones after it wait for the next flush. A flush also comes when a
+// stretch of work ends (countSpan: a turn, a helper's finish) and when the session ends.
+const SPEND_FLUSH_MS = 12000
+let spendFlushedAt = 0
+let spendTimer: { cancel: () => void } | undefined
+let spendTimerWanted = false
+let tasksStale = false
+function queueSpendSave($: $) {
+  tasksStale = true
+  if (spendTimerWanted) return
+  spendTimerWanted = true
+  void $.clock.now().then(now => {
+    // A flush came in meanwhile.
+    if (!spendTimerWanted) return
+    const wait = spendFlushedAt + SPEND_FLUSH_MS - now
+    if (wait <= 0) void flushSpend($)
+    else spendTimer = $.clock.after(wait, () => flushSpend($)) as unknown as { cancel: () => void }
   })
+}
+async function flushSpend($: $) {
+  spendTimer?.cancel()
+  spendTimer = undefined
+  spendTimerWanted = false
+  spendFlushedAt = await $.clock.now()
+  const tasks = tasksStale ? saveTasks($) : undefined
+  tasksStale = false
+  await Promise.all([tasks, flushDaySpend($)]).catch(() => undefined)
 }
 
 // A finished helper's tokens from its transcript, for what turn.step didn't see (steps made while the mod was reloading,
@@ -574,8 +714,9 @@ async function readHelperTokens($: $, id: string, isRunning = false) {
     const model = a.model ?? 'unknown'
     const current = taskTitle(await read($, task))
     await update($, taskSpend, records => keptTasks({ ...records, [a.task ?? '']: taskWith(records[a.task ?? ''], at, { who: 'helpers', model, spent: missed }) }, current))
-    void saveTasks($)
     addDaySpend($, at, 'helpers', model, missed)
+    tasksStale = true
+    await flushSpend($)
   } catch {
     // Its figure stays what its steps came to.
   } finally {
@@ -604,170 +745,6 @@ async function digestHelper($: $, id: string) {
     digestsPending.delete(id)
     $.ui.invalidate('ui.render')
   }
-}
-
-// ---------------------------------------------------------------- learning log
-
-// The lessons log, written for the person alone; the mod's own folder closed when it is the default.
-function writeLog($: $, text: string) {
-  const path = logPath()
-  const own = `${home}/.claude/duckherd`
-
-  return writePrivate($, path, text, { ownDirs: path.startsWith(`${own}/`) ? [own] : [], isRare: true })
-}
-
-async function saveLessons($: $, said: string | null, told: Lesson[], cameFrom: string) {
-  const at = await $.clock.now()
-  // What the model wrote may quote a key or a token it saw: blanked before it is kept anywhere.
-  const what = said === null ? null : redactSecrets(said)
-  const from = redactSecrets(cameFrom)
-  const lessons = told.map(l => ({ ...l, idea: redactSecrets(l.idea), text: redactSecrets(l.text) }))
-  const entries: LogEntry[] = lessons.map(l => {
-    const topic = asTopic(l.topic)
-
-    return { at, idea: l.idea, text: l.text, from, ...(what ? { what } : {}), ...(topic !== undefined ? { topic } : {}) }
-  })
-  const tagged = entries.filter(e => e.topic !== undefined)
-  if (tagged.length > 0) {
-    await update($, topics, map => ({ ...map, ...Object.fromEntries(tagged.map(e => [ideaKey(e.idea), e.topic as string])) }))
-    await $.store.set('topics', await read($, topics))
-  }
-  await update($, log, list => [...entries, ...(list ?? [])].slice(0, 300))
-  await $.store.set('log', await read($, log))
-  if (tagged.length < entries.length) void classifyTopics($)
-  if (what !== null && what !== '') await update($, summary, () => ({ at, what, from }))
-
-  if (home === '') return
-  let current = ''
-  try {
-    current = await $.fs.read(logPath())
-  } catch {
-    current = '# What I learned\n\nPlain-English notes on what we did and what it taught, saved by Duckherd.\n'
-  }
-  const block = [
-    '',
-    `## ${dayOf(at)} · ${from}`,
-    '',
-    ...(what ? [what, ''] : []),
-    ...lessons.map(l => `- **${l.idea}.** ${l.text}`),
-    '',
-  ].join('\n')
-  await writeLog($, current.replace(/\n*$/, '\n') + block)
-}
-
-function asLessons(value: unknown): Lesson[] {
-  if (!Array.isArray(value)) return []
-
-  return value
-    .map(v => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {}))
-    .filter(v => typeof v.idea === 'string' && typeof v.text === 'string')
-    .map(v => {
-      const topic = asTopic(v.topic)
-
-      return { idea: String(v.idea), text: String(v.text), ...(topic !== undefined ? { topic } : {}) }
-    })
-    .slice(0, 3)
-}
-
-// ---------------------------------------------------------------- the Learn tab
-
-// The log file is the record (it has what we did for every lesson); the store's copy stands in
-// when the file can't be read. Topics live in the store, by idea.
-async function loadLearning($: $) {
-  const savedTopics = await $.store.get('topics')
-  if (typeof savedTopics === 'object' && savedTopics !== null) await update($, topics, () => savedTopics as Record<string, string>)
-  const savedExplained = await $.store.get('explanations')
-  if (typeof savedExplained === 'object' && savedExplained !== null) await update($, explanations, () => savedExplained as Record<string, string>)
-
-  if (home !== '') {
-    try {
-      const parsed = parseLog(await $.fs.read(logPath()))
-      if (parsed.length > 0) await update($, log, () => parsed.slice(0, 300))
-    } catch {
-      // The store's copy stays.
-    }
-  }
-  void classifyTopics($)
-}
-
-// Ideas without a topic yet get one from a quick Haiku call, kept in the store by idea.
-let classifying = false
-async function classifyTopics($: $) {
-  if (classifying) return
-  const known = await read($, topics)
-  const seen = new Set<string>()
-  const untagged = (await read($, log)).filter(e => {
-    const key = ideaKey(e.idea)
-    if (e.topic !== undefined || known[key] !== undefined || seen.has(key)) return false
-    seen.add(key)
-
-    return true
-  })
-  if (untagged.length === 0) return
-  classifying = true
-  try {
-    const batch = untagged.slice(0, 40)
-    const answer = await $.model.complete({ model: 'haiku', prompt: redactSecrets(topicsPrompt(batch)), maxTokens: 800, timeoutMs: 45000 })
-    if (!answer.isAnswered) return
-    const start = answer.text.indexOf('[')
-    const end = answer.text.lastIndexOf(']')
-    const named = JSON.parse(answer.text.slice(start, end + 1)) as unknown[]
-    const found: Record<string, string> = {}
-    batch.forEach((e, i) => {
-      const topic = asTopic(named[i])
-      if (topic !== undefined) found[ideaKey(e.idea)] = topic
-    })
-    await update($, topics, map => ({ ...map, ...found }))
-    await $.store.set('topics', await read($, topics))
-  } catch {
-    // They show under "Not sorted yet" until the next try.
-  } finally {
-    classifying = false
-  }
-}
-
-// The lessons with the topics sorted for them since.
-async function entriesNow($: $): Promise<LogEntry[]> {
-  const map = await read($, topics)
-
-  return (await read($, log)).map(e => {
-    const topic = e.topic ?? map[ideaKey(e.idea)]
-
-    return topic !== undefined ? { ...e, topic } : e
-  })
-}
-
-async function conceptsNow($: $): Promise<Concept[]> {
-  return conceptsOf(await entriesNow($))
-}
-
-// A deeper explanation of one idea, written in the panel by Sonnet, so the main conversation isn't
-// interrupted. Kept, so it's there next time.
-async function explainIdea($: $, key: string) {
-  const c = (await conceptsNow($)).find(x => x.key === key)
-  if (c === undefined) return
-  await update($, explanations, map => ({ ...map, [key]: '…' }))
-  const answer = await $.model.complete({ model: 'sonnet', prompt: redactSecrets(explainPrompt(c)), maxTokens: 700, timeoutMs: 60000 }).catch(() => undefined)
-  const text = answer?.isAnswered ? answer.text.trim() : ''
-  await update($, explanations, map => {
-    const next = { ...map }
-    if (text !== '') next[key] = text
-    else delete next[key]
-
-    return next
-  })
-  await $.store.set('explanations', await read($, explanations))
-  if (text === '') toast($, "Couldn't write the explanation; try again")
-}
-
-async function addExplanationToLog($: $, key: string) {
-  const c = (await conceptsNow($)).find(x => x.key === key)
-  const text = (await read($, explanations))[key]
-  if (c === undefined || text === undefined || text === '…' || home === '') return
-  const current = await $.fs.read(logPath()).catch(() => '')
-  const at = await $.clock.now()
-  await writeLog($, `${current.replace(/\n*$/, '\n')}\n### ${dayOf(at)} · explained: ${redactSecrets(c.idea)}\n\n${redactSecrets(text)}\n`)
-  toast($, `Added the explanation of ${c.idea} to your log`)
 }
 
 // ---------------------------------------------------------------- changes
@@ -926,15 +903,60 @@ async function pickCheckout($: $, path: string | null) {
 // `claude agents --json` starts a whole Claude process (about 2 s and 150 MB each time), so the Sessions
 // list and the Memory section share one reading, kept 15 s; a change the panel made itself drops it.
 let listing: { at: number; ran: ReturnType<$['process']['run']> } | undefined
+// The last reading, kept when `listing` is dropped: a dropped one (the panel changed something, Refresh) is read
+// afresh, never taken from the other sessions' shared reading (hooks/shared.ts), which is also kept 15 s.
+let listingBefore: typeof listing
+// The Claude config folder this session's listing is of, so sessions run with another one don't share it.
+let sharedScope = ''
+const LISTING_MS = 15000
 // When the Sessions list was last read: every 20 s while its tab shows, else every minute (its badge and
 // the "needs you" notes).
 let peersAt = 0
 
+// The shared files (see shared.ts). The $ calls are here, not in shared.ts: the loader of an older Claude Code follows $ only into a
+// function declared in this same file, never across an import.
+async function readShared<T>($: $, home: string, name: string, now: number, maxAgeMs: number, scope: string): Promise<T | undefined> {
+  if (home === '') return undefined
+  const text = await $.fs.read(`${sharedDir(home)}/${name}.json`).catch(() => undefined)
+
+  return typeof text === 'string' ? freshShared<T>(text, now, maxAgeMs, scope) : undefined
+}
+
+// Writes a shared file: once a session, its folders made the person's alone; every time, a temp file of this session's
+// own (`owner`), made 0600 and renamed over the old file in one process. A failure leaves the old file (or none): the
+// next reader reads for itself.
+let sharedReady = false
+async function writeShared($: $, home: string, name: string, owner: string, at: number, scope: string, value: unknown): Promise<void> {
+  if (!sharedWritable(home, name, owner)) return
+  const dir = sharedDir(home)
+  try {
+    if (!sharedReady) {
+      await $.process.run(['mkdir', '-p', dir], { timeoutMs: 10000 })
+      await $.process.run(['chmod', '700', `${home}/.claude/duckherd`, dir], { timeoutMs: 10000 })
+      sharedReady = true
+    }
+    const temp = `${dir}/.${name}.${owner}.tmp`
+    await $.fs.write(temp, JSON.stringify({ v: SHARED_VERSION, at, scope, value }))
+    await $.process.run(['sh', '-c', 'chmod 600 "$1" && mv -f "$1" "$2"', 'sh', temp, `${dir}/${name}.json`], { timeoutMs: 10000 })
+  } catch {
+    // Not shared this time.
+  }
+}
+
 async function listSessions($: $) {
   const now = await $.clock.now()
-  if (listing === undefined || now - listing.at > 15000) {
-    const ran = $.process.run(['claude', 'agents', '--json'], { timeoutMs: 20000 })
+  if (listing === undefined || now - listing.at > LISTING_MS) {
+    const dropped = listing === undefined && listingBefore !== undefined
+    const ran = (async () => {
+      const shared = dropped ? undefined : await readShared<string>($, home, 'sessions', now, LISTING_MS, sharedScope)
+      if (typeof shared === 'string') return { exitCode: 0, stdout: shared, stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
+      const fresh = await $.process.run(['claude', 'agents', '--json'], { timeoutMs: 20000 })
+      if (fresh.exitCode === 0 && fresh.isStdoutTruncated !== true) void writeShared($, home, 'sessions', ownSessionId, now, sharedScope, fresh.stdout)
+
+      return fresh
+    })()
     listing = { at: now, ran }
+    listingBefore = listing
     ran.catch(() => {
       if (listing?.ran === ran) listing = undefined
     })
@@ -984,13 +1006,13 @@ async function refreshPeers($: $, quiet = false) {
 const asks = new Map<string, { mtime: number; ask?: string }>()
 let readingMemory = false
 
-// The machine's sizes: on macOS each process's footprint, the RAM, swap and memory pressure; on Linux
-// each process's resident size, the RAM and swap; elsewhere none, with a note saying so.
+// The machine's sizes: each process's resident size (one cheap `ps`; macOS's `top` took 0.6 CPU-s and up to 7 s for the
+// same list), the RAM, swap and memory pressure; elsewhere none, with a note saying so.
 async function machineMemory($: $, run: (argv: string[]) => ReturnType<$['process']['run']>): Promise<{ foot: Map<number, number> } & Omit<MemoryView, 'at' | 'sessions'>> {
   const os = await platformOf($)
   if (os === 'darwin') {
-    const [top, swap, ram, pressure] = await Promise.all([
-      run(['top', '-l', '1', '-stats', 'pid,mem']),
+    const [rss, swap, ram, pressure] = await Promise.all([
+      run(['ps', '-Ao', 'pid=,rss=']),
       run(['sysctl', '-n', 'vm.swapusage']),
       run(['sysctl', '-n', 'hw.memsize']),
       run(['sysctl', '-n', 'kern.memorystatus_vm_pressure_level']),
@@ -998,7 +1020,7 @@ async function machineMemory($: $, run: (argv: string[]) => ReturnType<$['proces
     const used = parseSwap(swap.stdout)
 
     return {
-      foot: parseFootprints(top.stdout),
+      foot: parseRss(rss.stdout),
       ramMb: Number(ram.stdout.trim()) / 1048576 || 0,
       ...(Number(pressure.stdout.trim()) > 0 ? { pressure: Number(pressure.stdout.trim()) } : {}),
       ...(used !== undefined ? { swapUsedMb: used.usedMb, swapTotalMb: used.totalMb } : {}),
@@ -1013,10 +1035,25 @@ async function machineMemory($: $, run: (argv: string[]) => ReturnType<$['proces
   return { foot: new Map(), ramMb: 0, note: 'Memory sizes show on macOS and Linux only.' }
 }
 
-async function refreshMemory($: $) {
+// Shared with the other sessions (hooks/shared.ts) for 20 s: the view, and the listed processes it may offer to stop
+// (each signal still checks the process again first, whyNotSignal). `fresh` after this session changed something.
+const MEMORY_SHARED_MS = 20000
+type SharedMemory = { view: MemoryView; procs: [number, string, number][] }
+function isSharedMemory(x: SharedMemory | undefined): x is SharedMemory {
+  return x !== undefined && typeof x.view === 'object' && x.view !== null && typeof x.view.at === 'number' && Array.isArray(x.view.sessions) && Array.isArray(x.procs) && x.procs.every(p => Array.isArray(p) && typeof p[0] === 'number' && typeof p[1] === 'string' && typeof p[2] === 'number')
+}
+
+async function refreshMemory($: $, fresh = false) {
   if (readingMemory) return
   readingMemory = true
   try {
+    const dropped = listing === undefined && listingBefore !== undefined
+    const shared = fresh || dropped ? undefined : await readShared<SharedMemory>($, home, 'memory', await $.clock.now(), MEMORY_SHARED_MS, sharedScope)
+    if (isSharedMemory(shared)) {
+      listedProcs = new Map(shared.procs.map(([pid, args, startedAt]) => [pid, { args, startedAt }]))
+      await update($, memory, () => shared.view)
+      return
+    }
     const run = (argv: string[]) => $.process.run(argv, { timeoutMs: 20000 })
     const [listed, ps, sizes] = await Promise.all([
       listSessions($),
@@ -1071,6 +1108,9 @@ async function refreshMemory($: $) {
       leftovers: left,
     }
     await update($, memory, () => view)
+    const offered = new Set([...sessions.flatMap(m => (m.pid !== undefined ? [m.pid] : [])), ...left.map(l => Number(l.id))])
+    const procs = [...listedProcs].filter(([pid]) => offered.has(pid)).map(([pid, p]): [number, string, number] => [pid, p.args, p.startedAt])
+    void writeShared($, home, 'memory', ownSessionId, view.at, sharedScope, { view, procs } satisfies SharedMemory)
   } catch (err) {
     await update($, memory, old => ({ ...(old ?? { at: 0, ramMb: 0, sessions: [] }), error: message(err) }))
   } finally {
@@ -1127,14 +1167,14 @@ async function stopLeftover($: $, l: Leftover) {
   const why = l.kind === 'simulator' ? undefined : await whyNotSignal($, Number(l.id))
   if (why !== undefined) {
     toast($, `Didn't stop ${l.name}: ${why}`)
-    await refreshMemory($)
+    await refreshMemory($, true)
     return
   }
   const ran = await $.process
     .run(l.kind === 'simulator' ? ['xcrun', 'simctl', 'shutdown', l.id] : ['kill', '-TERM', l.id], { timeoutMs: 60000 })
     .catch(() => undefined)
   toast($, ran?.exitCode === 0 ? `${l.kind === 'simulator' ? 'Shut down' : 'Stopped'} ${l.name}` : `Couldn't stop ${l.name}${ran?.stderr ? `: ${clipText(ran.stderr, 80)}` : ''}`)
-  await refreshMemory($)
+  await refreshMemory($, true)
 }
 
 // Removes a background session that isn't running, the person said yes to: `claude rm`, which deletes it
@@ -1218,10 +1258,91 @@ function relay($: $, text: string, how: { asPerson?: boolean; quoted?: Quoted } 
 // What the lead duck should know but needn't act on now (a helper long at work but still moving): kept by what it
 // is about and handed over with its next prompt or tool result, under the mod's name, rather than waking it. Dropped
 // if that ends first.
-const leadNotes = new Map<string, string>()
+// Kept in the store too, by session, with when each was queued, so a reload of the mod doesn't lose the ones still
+// waiting (loadLeadNotes); at start-up a note older than LEAD_NOTE_KEEP_MS, or about a helper at work again, is dropped.
+const LEAD_NOTES_KEY = 'leadNotes:'
+const LEAD_NOTE_KEEP_MS = 30 * 60000
+// A change is written within LEAD_NOTES_SAVE_MS (a tick at start-up), or at once where the change is made with the engine at
+// hand (the lead duck's prompt and tool results).
+const LEAD_NOTES_SAVE_MS = 1000
+const leadNoteAt = new Map<string, number>()
+let leadNotesDirty = false
+let leadNoteWrites: Promise<void> = Promise.resolve()
+class LeadNotes extends Map<string, string> {
+  override set(about: string, text: string): this {
+    super.set(about, text)
+    leadNoteAt.delete(about)
+    leadNotesDirty = true
+
+    return this
+  }
+  override delete(about: string): boolean {
+    const had = super.delete(about)
+    if (had) {
+      leadNoteAt.delete(about)
+      leadNotesDirty = true
+    }
+
+    return had
+  }
+  override clear() {
+    if (this.size > 0) leadNotesDirty = true
+    super.clear()
+    leadNoteAt.clear()
+  }
+}
+const leadNotes = new LeadNotes()
+const NOTE_HEAD = 'Duckherd note (from the mod; no reply needed): '
+
+function saveLeadNotes($: $): Promise<void> {
+  if (!leadNotesDirty) return leadNoteWrites
+  leadNotesDirty = false
+  leadNoteWrites = leadNoteWrites
+    .then(async () => {
+      const now = await $.clock.now()
+      for (const about of leadNotes.keys()) if (!leadNoteAt.has(about)) leadNoteAt.set(about, now)
+      const sessionId = ownSessionId || (await $.session.id().catch(() => ''))
+      if (sessionId === '') return
+      if (leadNotes.size === 0) await $.store.delete(`${LEAD_NOTES_KEY}${sessionId}`)
+      else await $.store.set(`${LEAD_NOTES_KEY}${sessionId}`, Object.fromEntries([...leadNotes].map(([about, text]) => [about, { text, at: leadNoteAt.get(about) ?? now }])))
+    })
+    .catch(() => undefined)
+
+  return leadNoteWrites
+}
+
+// The notes a reload left in the store: those still worth hearing, back in the queue with the time they were queued.
+async function loadLeadNotes($: $) {
+  const found = await $.store.get(`${LEAD_NOTES_KEY}${ownSessionId}`).catch(() => undefined)
+  const saved = typeof found === 'object' && found !== null ? found : {}
+  const now = await $.clock.now()
+  const cards = await read($, agents)
+  let dropped = false
+  for (const [about, kept] of Object.entries(saved as Record<string, { text?: unknown; at?: unknown }>)) {
+    const text = kept?.text
+    const at = kept?.at
+    const helper = /^(?:ended|tests):(.+)$/.exec(about)?.[1]
+    const isStale = typeof text !== 'string' || typeof at !== 'number' || now - at > LEAD_NOTE_KEEP_MS || (helper !== undefined && cards.some(a => a.id === helper && a.status === 'running'))
+    if (isStale || leadNotes.has(about)) {
+      dropped ||= isStale
+      continue
+    }
+    leadNotes.set(about, text as string)
+    leadNoteAt.set(about, at as number)
+  }
+  if (dropped) leadNotesDirty = true
+  await saveLeadNotes($)
+  // Other sessions' notes, all stale now, go from the store.
+  for (const key of await $.store.keys().catch(() => [] as string[])) {
+    if (!key.startsWith(LEAD_NOTES_KEY) || key === `${LEAD_NOTES_KEY}${ownSessionId}`) continue
+    const theirs = await $.store.get(key).catch(() => undefined)
+    const times = typeof theirs === 'object' && theirs !== null ? Object.values(theirs as Record<string, { at?: unknown }>).map(n => n?.at) : []
+    if (times.every(at => typeof at !== 'number' || now - at > LEAD_NOTE_KEEP_MS)) await $.store.delete(key).catch(() => undefined)
+  }
+}
 
 function noteForLead(about: string, text: string, quoted: Quoted = {}) {
-  leadNotes.set(about, `Duckherd note (from the mod; no reply needed): ${text}${quotedData(quoted)}`)
+  leadNotes.set(about, `${NOTE_HEAD}${text}${quotedData(quoted)}`)
 }
 
 function takeLeadNotes(): string[] {
@@ -1241,13 +1362,13 @@ async function tellHelper($: $, helper: AgentView, text: string, byPerson = fals
   if (byPerson) personSends.push({ to: helper.id, text, until: at + PERSON_SEND_MS })
   const why = await sendWhy($, { agentId: helper.id }, text)
   if (why === undefined) return true
-  if (byPerson) toast($, `Couldn't hand it straight to ${helper.letter} (${clipText(why, 90)}); the lead duck is passing it on`)
+  if (byPerson) toast($, `Couldn't hand it straight to ${helperTag(helper)}: ${clipText(why, 90)}; the lead duck is passing it on`)
   relay($, `Send helper ${helper.letter} this message with SendMessage (to: "${helper.id}"), word for word, then carry on:\n\n${text}`, { asPerson: byPerson })
 
   return false
 }
 
-// What the person typed for a helper (/tell, or a button they pressed), let through its permission check.
+// What the person typed for a helper (/duckherd helper, or a button they pressed), let through its permission check.
 // Only that exact text, to that helper, for two minutes: long
 // enough for the lead duck's word-for-word relay, should the straight send still not go.
 const PERSON_SEND_MS = 120000
@@ -1374,9 +1495,14 @@ function briefOf(description: string, prompt: string): [string, KeptBrief] | und
 }
 
 // A helper's or the lead duck's commit when none of the person's last few requests mentioned one: the lead duck hears.
-const COMMIT_COMMAND = /\bgit\b(?:\s+-[Cc]\s+\S+|\s+--?[\w.-]+(?:=\S+)?)*\s+commit(?![\w-])/
+// Linear on any input: each token has one way to match (a flag is `-` and 1+ of [\w.-], so `--x` is one parse not two; `-C`'s own
+// word is taken only when it is no flag, since a flag there reads the same either way). It runs on every helper Bash command.
+const COMMIT_COMMAND = /\bgit\b(?:\s+-[Cc]\s+(?!-[\w.-]+(?:=\S+)?(?!\S))\S+|\s+-[\w.-]+(?:=\S+)?)*\s+commit(?![\w-])/
 const COMMIT_ASKED = /\b(commit\w*|push\w*|PRs?|pull requests?|merge\w*)\b/i
 const typedAsks: string[] = []
+
+// A helper's name and task for a message; empty when it isn't known.
+const helperOf = (a: { letter: string; description: string } | undefined) => (a === undefined ? '' : helperTag(a))
 
 function noteCommit(who: string, command: string, isOk: boolean) {
   if (!isOk || !COMMIT_COMMAND.test(command) || typedAsks.some(t => COMMIT_ASKED.test(t))) return
@@ -1501,18 +1627,37 @@ async function cmuxCommand($: $): Promise<string | undefined> {
 
 // ---------------------------------------------------------------- the dashboard file
 
-const DASHBOARD_GONE = "The dashboard isn't part of Duckherd any more."
+// The one command: every subcommand it has, as help and the unknown-subcommand reply list them.
+const DUCKHERD_HINT = '<task> | on | off | panel | doctor | crew [...] | helper <name> <message|stop> | keep-warm on|off | notify on|off | compact'
+const duckherdHelp = () =>
+  [
+    '/duckherd <task> starts a task (queued if the lead duck is busy)',
+    '/duckherd on | off  the lead duck for this session',
+    '/duckherd panel  open or close the side panel',
+    '/duckherd doctor  health report',
+    '/duckherd crew [on|quiet|off|calm|lively|pictures|text|theme <name>]  the ducks',
+    '/duckherd helper <name> <message>  or  /duckherd helper <name> stop',
+    '/duckherd keep-warm on | off  keep the prompt cache warm',
+    '/duckherd notify on | off  notifications when the lead duck finishes or needs you',
+    '/duckherd compact  compact the chat, with Haiku writing the summary where Claude Code lets it',
+  ].join('\n')
 
 // Only with the statusFiles setting on (off by default): nothing is written, no timer runs and no process is
 // started without it.
 // One JSON file per lead duck, the status that tools outside the plugin (a dashboard) read: checked every 3 s,
 // written only when it changed (the clock aside) and at least every 60 s so a reader sees it's alive.
 // Written straight with $.fs.write (a reader skips a file it can't parse and rereads). Processes: a
-// `ps` and an `lsof` every 30 s for this session's tree (its memory, the servers it holds), and one
-// `claude agents --json` (the shared 15 s reading) only until this session's pid is known.
+// `ps` and an `lsof` of this session's tree (its memory, the servers it holds), only while the dashboard runs, at once
+// when it starts and then at most every 2 min; and one `claude agents --json` (the shared 15 s reading) only until
+// this session's pid is known. Status files of lead ducks that ended over a week ago are pruned at start.
 const DASHBOARD_TICK_MS = 3000
 const DASHBOARD_ALIVE_MS = 60000
-const DASHBOARD_SCAN_MS = 30000
+const DASHBOARD_SCAN_MS = 120000
+// The dashboard, while it runs, rewrites its dashboard-known.json at least every minute (each session it lists is seen
+// again then): a file younger than this says it is open. A stat, no process.
+const DASHBOARD_SEEN_MS = 180000
+const STATUS_KEPT_MS = 7 * 86400000
+let dashboardSeen = false
 let dashboardEnded = false
 let dashboardBusy = false
 let dashboardState: { json: string; wroteAt: number; snapshot: Dashboard } | undefined
@@ -1535,11 +1680,11 @@ function noteOwnPid(raw: string) {
 
 const dashboardFile = () => `${home}/.claude/duckherd/dashboard/${ownSessionId}.json`
 
-// Files that hold what the work said (the dashboard's status, the lessons log) are the person's alone:
+// Files that hold what the work said (the dashboard's status) are the person's alone:
 // 0600, in folders of the mod's own at 0700. $.fs.write takes no mode, so a new file is made empty and
 // closed before anything goes in, and its mode is set again after a write that may have replaced it
 // (each time for a rare write, the first time in a session for the dashboard's frequent ones: its
-// folder is closed anyway). A folder the person chose (the lessonsFile setting) keeps its mode unless
+// folder is closed anyway). A folder the person chose keeps its mode unless
 // the mod made it.
 const madePrivate = new Set<string>()
 async function writePrivate($: $, path: string, text: string, how: { ownDirs?: string[]; isRare?: boolean } = {}) {
@@ -1569,21 +1714,36 @@ async function noteSent($: $, to: SentMessage['to'], verb: SentMessage['verb'], 
   await update($, messages, list => [sent, ...list.filter(m => at - m.at < DASHBOARD_MESSAGES_MS)].slice(0, DASHBOARD_MESSAGES_MAX))
 }
 
-// Every 30 s while the session lives: its process tree's memory and listening ports, in two processes.
+// While the dashboard runs: the session's process tree's memory and listening ports, in two processes. `ps` lists every
+// process (the tree's members aren't known before it); `lsof`, the slow one, looks only at the tree's.
 async function scanSessionTree($: $, pid: number, now: number) {
   if (scanning) return
   scanning = true
   try {
-    const [ps, lsof] = await Promise.all([
-      $.process.run(['ps', '-axo', 'pid,ppid,rss,command'], { timeoutMs: 10000 }),
-      $.process.run(['lsof', '-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn'], { timeoutMs: 10000 }).catch(() => undefined),
-    ])
-    if (ps.exitCode === 0) treeScan = { at: now, scan: scanTree(ps.stdout, lsof?.stdout ?? '', pid) }
+    const ps = await $.process.run(['ps', '-axo', 'pid,ppid,rss,command'], { timeoutMs: 10000 })
+    if (ps.exitCode !== 0) return
+    const pids = treePids(ps.stdout, pid).slice(0, 300)
+    const lsof = pids.length > 0 ? await $.process.run(['lsof', '-a', '-nP', '-p', pids.join(','), '-iTCP', '-sTCP:LISTEN', '-Fpcn'], { timeoutMs: 10000 }).catch(() => undefined) : undefined
+    treeScan = { at: now, scan: scanTree(ps.stdout, lsof?.stdout ?? '', pid) }
   } catch {
     // The next scan tries again.
   } finally {
     scanning = false
   }
+}
+
+async function dashboardRuns($: $, now: number): Promise<boolean> {
+  const known = await $.fs.stat(`${home}/.claude/duckherd/dashboard-known.json`).catch(() => undefined)
+
+  return known !== undefined && now - known.mtimeMs < DASHBOARD_SEEN_MS
+}
+
+// Status files of lead ducks that ended (or went without a word) over a week ago: removed, in one process, at start.
+async function pruneStatusFiles($: $, now: number) {
+  if (!settings.statusFiles || home === '') return
+  const dir = `${home}/.claude/duckherd/dashboard`
+  const old = staleStatusFiles(await $.fs.list(dir).catch(() => []), now, ownSessionId, STATUS_KEPT_MS)
+  if (old.length > 0) await $.process.run(['rm', '-f', '--', ...old.slice(0, 500).map(name => `${dir}/${name}`)], { timeoutMs: 20000 }).catch(() => undefined)
 }
 
 async function writeDashboard($: $) {
@@ -1601,7 +1761,10 @@ async function writeDashboard($: $) {
       }
       if (ownPid === undefined) return
     }
-    if (now - scanTriedAt >= DASHBOARD_SCAN_MS) {
+    const seen = await dashboardRuns($, now)
+    const justSeen = seen && !dashboardSeen
+    dashboardSeen = seen
+    if (seen && (justSeen || now - scanTriedAt >= DASHBOARD_SCAN_MS)) {
       scanTriedAt = now
       await scanSessionTree($, ownPid, now)
     }
@@ -1686,12 +1849,52 @@ const lastTurns = new Map<string, { answer: string; failed: boolean }>()
 async function agentState($: $, id: string): Promise<'active' | 'waiting' | 'ended' | undefined> {
   try {
     const status = (await $.agent.list()).find(a => a.id === id)?.status
-    if (status === undefined || status === 'completed' || status === 'failed' || status === 'killed' || status === 'idle') return 'ended'
-    return status === 'waiting' ? 'waiting' : 'active'
+    if (status !== undefined) seenListed.add(id)
+
+    return stateOf(status)
   } catch {
     return undefined
   }
 }
+
+// Claude Code's word on an agent, by its listed status: not listed, or completed, failed, killed or idle, is ended.
+function stateOf(status: string | undefined): 'active' | 'waiting' | 'ended' {
+  if (status === undefined || status === 'completed' || status === 'failed' || status === 'killed' || status === 'idle') return 'ended'
+  return status === 'waiting' ? 'waiting' : 'active'
+}
+
+// A helper's end is heard from its turn ending (turn.complete). That can be missed: a helper killed or cut off mid-turn
+// ends no turn, and a hook above Duckherd's can take the event and not pass it on. So Claude Code's own list is asked
+// every few seconds too (sweepEnded), and SubagentStop is a second word. `endSeen`: the checks in a row that found a helper
+// ended, and when the first was; `endMissed`: helpers settled that way, so the lead duck hears its end never came;
+// `turnEndAt`: when each helper's turn last ended in this hook, noted before the hooks beneath run (a slow one there
+// mustn't make the end look missed); `turnEnding`: helpers whose turn's end is on its way down those hooks now.
+const endSeen = new Map<string, { count: number; first: number }>()
+const endMissed = new Set<string>()
+const turnEndAt = new Map<string, number>()
+const turnEnding = new Set<string>()
+// Helpers Claude Code's list has named: only for those does dropping off the list mean an end.
+const seenListed = new Set<string>()
+// How long a SubagentStop waits for the turn.complete it usually comes with before settling the helper itself.
+const STOP_GRACE_MS = 3000
+// Two checks finding a helper ended count only this far apart (a second timer or a slow list can't make them one), and a
+// turn's end on its way down the hooks holds off the list's word this long.
+const MISS_GAP_MS = 4000
+const TURN_END_HOLD_MS = 30000
+// What a helper said by a way other than its turn's end (SubagentStop's last message, its Agent call's result, its
+// finish notice), for an end its turn.complete never brings. `reportReached`: helpers whose report the lead duck read
+// that way already, so a missed end of theirs needs no note.
+const lastSaid = new Map<string, string>()
+const reportReached = new Set<string>()
+// Helpers settled from Claude Code's list while they waited on their own background work (no last turn heard after).
+const fromWaiting = new Set<string>()
+// What an end that wasn't a plain finish did to the plan (the step, and the state it was given), undone if the helper
+// turns out alive; and each helper's shared-checkout record (its Agent call's slot), put back then too.
+const endUndo = new Map<string, { step?: { key: string; text: string; index?: number; state?: PlanStep['state'] } }>()
+const checkoutRunOf = new Map<string, [string, CheckoutRun & { helper?: string }]>()
+// Helpers being finished now (finishHelper under way), and whether a sweep is under way.
+const ending = new Set<string>()
+let sweeping = false
 
 // After a helper's turn: finished, or waiting on its background work, or (its status not yet updated)
 // asked again shortly.
@@ -1761,10 +1964,505 @@ async function settleHelper($: $, id: string, tries = 0) {
   await finishHelper($, id)
 }
 
+// Every helper shown at work, checked against Claude Code's list every 5 s. Any found ended on two checks some seconds
+// apart (time for its turn's end to arrive first) ended without that reaching Duckherd, and is settled now; one that was
+// waiting on its own background work finished that way, and the lead duck hears so. Not listed while a step of its still
+// runs proves nothing, nor does an empty or failed list. One sweep at a time.
+async function sweepEnded($: $) {
+  if (sweeping) return
+  sweeping = true
+  try {
+    await sweepOnce($)
+    await sweepPlan($)
+  } finally {
+    sweeping = false
+  }
+}
+
+async function sweepOnce($: $) {
+  let running = (await read($, agents)).filter(a => a.kind === 'helper' && a.status === 'running' && tracked.has(a.id) && !finishing.has(a.id) && !ending.has(a.id))
+  for (const id of [...endSeen.keys()]) if (!running.some(a => a.id === id)) endSeen.delete(id)
+  let listed: AgentInfo[]
+  try {
+    listed = await $.agent.list()
+  } catch {
+    return
+  }
+  // Every helper gone at once is a hiccup of the list, not an end.
+  if (listed.length === 0) return
+  const now = await $.clock.now()
+  // A helper at work the mod never saw start: followed once two checks some seconds apart find it, and no start of the
+  // mod's own is on its way (that one brings its card).
+  const cards = new Set((await read($, agents)).map(a => a.id))
+  for (const id of [...unknownSeen.keys()]) if (!listed.some(x => x.id === id)) unknownSeen.delete(id)
+  for (const x of listed) {
+    if (cards.has(x.id) || !isAdoptable(x)) continue
+    const first = unknownSeen.get(x.id)
+    if (first === undefined) unknownSeen.set(x.id, now)
+    else if (now - first >= MISS_GAP_MS && spawnsInFlight === 0 && startingHelpers.size === 0) await adoptHelper($, { id: x.id, description: x.description, ...(x.parentId !== undefined ? { parent: x.parentId } : {}), isListed: true })
+  }
+  running = (await read($, agents)).filter(a => a.kind === 'helper' && a.status === 'running' && tracked.has(a.id) && !finishing.has(a.id) && !ending.has(a.id))
+  for (const a of running) {
+    const status = listed.find(x => x.id === a.id)?.status
+    if (status !== undefined) seenListed.add(a.id)
+    // Its turn's end on its way down the hooks settles it, unless that hangs.
+    const isEnding = turnEnding.has(a.id) && now - (turnEndAt.get(a.id) ?? 0) < TURN_END_HOLD_MS
+    // Not listed counts only for one Claude Code has listed before, and not while a step of its still runs.
+    const isEnded = !isEnding && stateOf(status) === 'ended' && !(status === undefined && (!seenListed.has(a.id) || a.steps[a.steps.length - 1]?.state === 'running'))
+    if (!isEnded) {
+      endSeen.delete(a.id)
+      continue
+    }
+    const seen = endSeen.get(a.id) ?? { count: 0, first: now }
+    if (seen.count === 0 || now - seen.first >= MISS_GAP_MS) seen.count += 1
+    endSeen.set(a.id, seen)
+    if (seen.count < 2 || !tracked.has(a.id) || finishing.has(a.id) || ending.has(a.id)) continue
+    const failed = status === 'failed' || status === 'killed'
+    const turn = lastTurns.get(a.id)
+    if (a.background !== undefined) {
+      // Its last turn (kept when it went to wait) is what it said; Claude Code's word says how it ended.
+      if (failed) lastTurns.set(a.id, { answer: turn?.answer ?? '', failed: true })
+      else fromWaiting.add(a.id)
+    } else if (turn === undefined || !turnEnding.has(a.id)) {
+      endMissed.add(a.id)
+      if (turn === undefined) lastTurns.set(a.id, { answer: '', failed })
+    }
+    await finishHelper($, a.id)
+  }
+}
+
+// An agent on Claude Code's list Duckherd may take for a helper of the lead duck's: at work, started by the model (the lead
+// duck, or a helper Duckherd follows), not a teammate or a fork, nor another plugin's.
+function isAdoptable(x: AgentInfo): boolean {
+  if (x.status !== 'pending' && x.status !== 'running' && x.status !== 'waiting') return false
+  if (x.teammateId !== undefined || x.type === 'teammate' || x.type === 'fork') return false
+  if (x.spawnedBy !== undefined && x.spawnedBy !== 'duckherd') return false
+
+  return x.parentId === undefined || tracked.has(x.parentId)
+}
+
+// The lead duck hears of a helper's end when it was not a plain finish with a report: it stopped or failed, it reported
+// nothing, its end never reached Duckherd (so Claude Code's notice may not have reached the lead duck either), or it
+// finished from waiting on its background work. Once per end, with what it changed, so the lead duck never tells the person
+// it is still at work.
+type EndHow = { failed: boolean; noReport: boolean; missed: boolean; unknown: boolean; fromWaiting: boolean }
+function endedNote(a: AgentView, how: EndHow, diff: HelperFile[], answer: string): { text: string; quoted: Quoted } {
+  const who = `Helper ${helperTag(a)}`
+  const gone = "It is no longer running: don't say it is."
+  const files = diff.length === 0 ? '' : ` It changed ${diff.slice(0, 5).map(f => f.path.split('/').pop()).join(', ')}${diff.length > 5 ? ` and ${diff.length - 5} more` : ''}.`
+  const said: Quoted = answer.trim() === '' ? {} : { report: clipBlock(answer, 1500) }
+  if (how.fromWaiting) {
+    return { text: `${who} has finished: it was waiting on its own background work, and Claude Code now lists it as done. ${gone}${files} Its last words are below and may be from before that work ended: check its work (its commits and files) before you report on it.`, quoted: said }
+  }
+  if (how.unknown) {
+    return { text: `${who} has ended, but its report never reached Duckherd (Claude Code lists it as ended). ${gone}${files} Check whether its report reached you; if not, check its work (its commits and files).`, quoted: {} }
+  }
+  const what = how.failed && how.noReport ? 'stopped before it finished, without a report' : how.failed ? 'stopped before it finished' : how.noReport ? 'stopped without a report' : 'has ended'
+  const missed = how.missed ? ' (its end never reached Duckherd; Claude Code lists it as ended)' : ''
+  if (how.failed || how.noReport) return { text: `${who} ${what}${missed}. ${gone}${files} Check its work (its commits and files) before counting on it, or start it again.`, quoted: {} }
+
+  return { text: `${who} ${what}${missed}. ${gone}${files} Its report is below; check its work (its commits and files) before counting on it.`, quoted: said }
+}
+
+// A note of a helper's end, for the lead duck's next turn; at rest, the lead duck is woken for it (wakeLead). `isUnannounced`:
+// an end Claude Code's own notice may not bring (found from the list, or a finish from waiting), so a lead duck whose turn
+// ends with it still unread is woken for it too.
+const unannounced = new Set<string>()
+function noteEnd($: $, id: string, note: { text: string; quoted: Quoted }, isUnannounced: boolean) {
+  noteForLead(`ended:${id}`, note.text, note.quoted)
+  if (isUnannounced) unannounced.add(id)
+  else unannounced.delete(id)
+  if (leadSince === undefined) wakeLead($)
+}
+// Helpers the lead duck stopped itself (TaskStop): it knows, so their end needs no note.
+const stoppedByLead = new Set<string>()
+
+// A lead duck at rest with ends to hear of, or a nudge to start the steps not started (after a stop of its own), is woken
+// once for all of them, a moment later, so ends close together come in one turn. Not while it works (they ride on its
+// turn), a report is held on its way to it, or a helper's end is being settled; and not while Claude Code's own notice of
+// an end may still come (noticesDue): that notice starts its turn and carries them. Each wake takes the notes it brings,
+// and only a new end or nudge queues another, so a woken turn that starts nothing is not woken again.
+const WAKE_MS = 2000
+// How long a wake waits for Claude Code's notice of an end it announces, from when that end was settled; and the longest it
+// keeps looking again while held.
+const NOTICE_WAIT_MS = 8000
+const WAKE_GIVE_UP_MS = 60000
+let wakeDue = false
+let wakeFrom: number | undefined
+let reportsHeld = 0
+const hasUnannouncedNotes = () => [...unannounced].some(id => leadNotes.has(`ended:${id}`))
+const wakesFor = (about: string) => about.startsWith('ended:') || about === 'nudge'
+// Ends Claude Code announces with a notice of its own, by when they were settled, until a final notice names them; and
+// helpers whose final notice came before their end was settled.
+const noticesDue = new Map<string, number>()
+const noticeHeard = new Set<string>()
+const isFinalNotice = (text: string) => /<status>(completed|failed|killed)<\/status>/.test(text) && !/waiting on its own background work/i.test(text)
+
+function noticeCame(text: string) {
+  if (!text.includes('<task-notification>') || !isFinalNotice(text)) return
+  for (const id of [...noticesDue.keys()]) if (namesId(text, id)) noticesDue.delete(id)
+  for (const id of tracked) if (namesId(text, id)) noticeHeard.add(id)
+}
+
+function wakeLead($: $, ms = WAKE_MS) {
+  if (wakeDue) return
+  wakeDue = true
+  void $.clock.after(ms, () => wakeNow($))
+}
+
+async function wakeNow($: $) {
+  wakeDue = false
+  if (leadSince !== undefined || reportsHeld > 0 || (await switchedOff($))) {
+    wakeFrom = undefined
+    return
+  }
+  const due = [...leadNotes].filter(([about]) => wakesFor(about))
+  if (due.length === 0) {
+    wakeFrom = undefined
+    return
+  }
+  const now = await $.clock.now()
+  wakeFrom ??= now
+  for (const [id, at] of noticesDue) if (now - at >= NOTICE_WAIT_MS) noticesDue.delete(id)
+  if ((noticesDue.size > 0 || finishing.size + ending.size + turnEnding.size > 0) && now - wakeFrom < WAKE_GIVE_UP_MS) {
+    const noticeBy = noticesDue.size > 0 ? Math.min(...noticesDue.values()) + NOTICE_WAIT_MS - now : 0
+    wakeLead($, Math.max(WAKE_MS / 4, noticeBy))
+    return
+  }
+  wakeFrom = undefined
+  // Ends first, the nudge last.
+  const ordered = [...due.filter(([about]) => about !== 'nudge'), ...due.filter(([about]) => about === 'nudge')]
+  for (const [about] of ordered) leadNotes.delete(about)
+  void saveLeadNotes($)
+  const said = ordered.map(([, text]) => (text.startsWith(NOTE_HEAD) ? text.slice(NOTE_HEAD.length) : text.replace(/^Duckherd: (.)/, (_, c: string) => c.toUpperCase())))
+  relay($, `Duckherd (the mod, not the person): ${said.join('\n\n')}`)
+}
+
+// The lead duck's answer speaks of work still going ("still running", "waiting on the helper"), or its plan has helper
+// steps marked doing, while Claude Code lists no helper alive: it hears so on its next turn, once for the same thing. Words
+// that deny it ("nothing is still running") don't count.
+const STILL_GOING = /\bstill (running|going|working|at work|in progress|on it)\b|\b(is|are) (running|working) in the background\b|\bwaiting (on|for) (the |its |a |that |this )?(helpers?|agents?|subagents?|test runs?|tests|build)\b/gi
+const DENIED = /\b(no|not|nothing|none|never|neither|nor|nobody|no longer)\b|n['’]t\b/i
+// How long after the lead duck's turn the check waits, so a helper's end landing just then is settled first.
+const STALE_WAIT_MS = 3000
+
+function saysStillGoing(answer: string): boolean {
+  for (const m of answer.matchAll(STILL_GOING)) {
+    const before = answer.slice(0, m.index).split(/[.!?\n;:,]/).pop() ?? ''
+    if (!DENIED.test(before.slice(-40))) return true
+  }
+
+  return false
+}
+
+let staleToldFor: string | undefined
+// When a helper last ended, and how many turns of the lead duck's have ended: a claim made while a helper ended, or
+// followed by a newer turn, isn't checked.
+let helperEndedAt = 0
+let leadTurnsEnded = 0
+// Plan steps left doing with no helper on them are the plan sweep's (sweepPlan), which puts them back to todo.
+async function checkStale($: $, answer: string) {
+  const says = saysStillGoing(answer)
+  if (!says) {
+    staleToldFor = undefined
+    return
+  }
+  // A helper at work, starting, or its end being settled: nothing stale yet (an end's own note says what it needs to).
+  if (runningHelpers.size > 0 || startingHelpers.size > 0 || finishing.size > 0 || ending.size > 0 || turnEnding.size > 0) return
+  let listed: { id: string; status: string }[]
+  try {
+    listed = await $.agent.list()
+  } catch {
+    return
+  }
+  if (listed.some(x => stateOf(x.status) !== 'ended')) {
+    staleToldFor = undefined
+    return
+  }
+  const key = 'says'
+  if (key === staleToldFor) return
+  staleToldFor = key
+  noteForLead('stale', "Your last answer says work is still running, but Claude Code lists no helper at work. Don't assume it is: check first (a helper's report, its commits and files, or your own background command's output), then tell the person what you found.")
+}
+
+// The lead duck's turns as its own hooks hear them, for an end turn.complete never brings: `leadTurnStarts` counts its
+// turns' starts, `leadSteps` its requests; `leadEndedEarly`, its turn taken for ended from its last request, so a
+// turn.complete coming after that doesn't end it twice. A request asking for no tool is a turn's last: with no
+// turn.complete LEAD_END_GRACE_MS after it, and no request or turn since, the turn has ended.
+let leadTurnStarts = 0
+let leadSteps = 0
+let leadEndedEarly = false
+const LEAD_END_GRACE_MS = 10000
+// The lead duck's tool calls in flight, by id. A turn goes on from a call's answer with its next request at once; the
+// person's Esc mid-call (its hook's signal aborts, it answers "interrupted") or a message sent at once (its command moved to
+// the background) ends the turn there instead. So with no call left in flight, no compaction under way, and no request,
+// turn or turn.complete LEAD_END_GRACE_MS after a call answered or was cut, its turn has ended. A call still running is
+// never taken for an end, however long it runs.
+const leadCalls = new Set<string>()
+let leadCompacting = 0
+// Its requests under way: a long answer being written is no end either (a plugin's own call may answer meanwhile). A call
+// put to the person waits for the answer inside its tool.call, so it is a call in flight.
+let leadRequesting = 0
+
+function leadEndFallback($: $, answer: string, isAborted: boolean) {
+  const steps = leadSteps
+  const starts = leadTurnStarts
+  void $.clock.after(LEAD_END_GRACE_MS, async () => {
+    if (leadSteps !== steps || leadTurnStarts !== starts || leadSince === undefined || leadCalls.size > 0 || leadCompacting > 0 || leadRequesting > 0 || (await switchedOff($))) return
+    leadEndedEarly = true
+    await leadTurnEnded($, { answer, isAborted, durationMs: 0 })
+  })
+}
+
+// A lead duck's call answered, or cut by the person's Esc: out of those in flight, and its turn taken for ended (aborted)
+// should nothing follow it. A Code Mode script's call (id `toolu_cc_` or `repl_`) that answered is not: the script runs on
+// unseen (its REPL call reaches no mod) and may wait between calls; its end brings a request, which is watched.
+const SCRIPT_CALL = /^(?:toolu_cc_|repl_)/
+function leadCallDone($: $, id: string, isCut = true) {
+  if (!leadCalls.delete(id)) return
+  if (!isCut && SCRIPT_CALL.test(id)) return
+  try {
+    leadEndFallback($, '', true)
+  } catch {
+    // The engine gone with the call: the next turn's start ends this one's busy state anyway.
+  }
+}
+
+// The lead duck's turn has ended: heard from turn.complete, or, should a hook above Duckherd take that, from its last
+// request (one asking for no tool) with no turn.complete after it (leadEndFallback), or from a call that nothing followed
+// (leadCallDone).
+async function leadTurnEnded($: $, e: { answer: string; isAborted: boolean; durationMs: number }) {
+  // Its turn counts toward the time of the task it ended on.
+  const turnEnd = await $.clock.now()
+  const turnFrom = leadSince ?? turnEnd
+  leadTurnsEnded += 1
+  const thisTurn = leadTurnsEnded
+  if (leadSince !== undefined) await countSpan($, taskTitle(await read($, task)), [leadSince, turnEnd])
+  leadRequest = undefined
+  leadSince = undefined
+  leadNow = undefined
+  leadCalls.clear()
+  void keepAwakeSync($)
+  // The plan done: the next task lined up starts.
+  if ((await read($, queue)).length > 0 && (await taskOver($))) void $.clock.after(FINISH_MS, () => startNext($))
+  contextTokens = (await $.session.usage().catch(() => undefined))?.context.tokens ?? contextTokens
+  if (e.answer.trim() !== '') lastReply = e.answer.slice(-2000)
+  // The prompt cache's clock starts again with every model call of the lead duck's.
+  cacheLastTurnAt = await $.clock.now()
+  void $.store.set(`cacheLast:${ownSessionId}`, cacheLastTurnAt).catch(() => undefined)
+  $.ui.invalidate('ui.render')
+  // The lead duck's own turn: worth a notification when it ran long enough to have stepped away.
+  if (!e.isAborted && e.durationMs >= 30000) notify($, 'Duckherd · over to you', firstSentence(e.answer) || 'It finished and is waiting for you.')
+  // It speaks of a helper still at work, or its plan shows one, while none is: it hears so next turn. A moment later,
+  // so a helper's end landing as its turn ends is settled first.
+  // A helper at work, or one that ended during its turn, as it spoke: what it said held then (Claude Code's notice of
+  // that end brings its next turn). Nor for a turn another has followed since.
+  const answer = e.answer
+  const helpersBusy = runningHelpers.size + startingHelpers.size + finishing.size + ending.size + turnEnding.size > 0 || helperEndedAt >= turnFrom
+  if (!e.isAborted && !helpersBusy) void $.clock.after(STALE_WAIT_MS, () => (leadSince === undefined && leadTurnsEnded === thisTurn ? checkStale($, answer).catch(() => undefined) : undefined))
+  // Ends it hasn't heard of yet that Claude Code won't announce, or a nudge to start steps that came during its turn and
+  // found no tool result to ride on, at rest: it is woken for them.
+  if (hasUnannouncedNotes() || leadNotes.has('nudge')) wakeLead($)
+}
+
+// A helper taken for ended that is at work again (an end wrongly found, or a resume): followed again as running, and what
+// that end did undone: its note to the lead duck, its plan step, its shared-checkout record.
+async function retrack($: $, id: string, card: AgentView) {
+  tracked.add(id)
+  runningHelpers.add(id)
+  endSeen.delete(id)
+  endMissed.delete(id)
+  fromWaiting.delete(id)
+  leadNotes.delete(`ended:${id}`)
+  unannounced.delete(id)
+  noticesDue.delete(id)
+  noticeHeard.delete(id)
+  stoppedByLead.delete(id)
+  void keepAwakeSync($)
+  if (NAMES.includes(card.letter)) namesInUse.set(id, card.letter)
+  const run = checkoutRunOf.get(id)
+  if (run !== undefined && !checkoutRuns.has(run[0])) checkoutRuns.set(run[0], run[1])
+  const undo = endUndo.get(id)
+  endUndo.delete(id)
+  if (card.parent !== undefined || stepOfHelper.has(id)) return
+  const step = undo?.step
+  if (step === undefined) {
+    if (card.status === 'failed') await stepStarted($, id, card.description)
+    return
+  }
+  stepOfHelper.set(id, { text: step.text, key: step.key, ...(step.index !== undefined ? { index: step.index } : {}) })
+  stepOfHelperEver.set(id, step.text)
+  const steps = await read($, plan)
+  const reopens = (p: PlanStep) => stepKey(p) === step.key && (p.state === 'todo' || (p.state === 'done' && step.state === 'done'))
+  const at = step.index === undefined ? undefined : steps[step.index]
+  const own = at !== undefined && reopens(at) ? at : steps.find(reopens)
+  if (own !== undefined) await setPlan($, steps.map(p => (p === own ? { ...p, state: 'doing' as const } : p)))
+}
+
+// A helper at work that the mod never saw start (a hook above Duckherd took agent.spawn): found by the id its Agent call
+// answers with, or on Claude Code's list (sweepEnded), and followed from there as agent.spawn would have: a card, a name,
+// its plan step, its brief when its prompt is known. `spawnsInFlight`: agent.spawn hooks of Duckherd's under way, while
+// which the list's word on an unknown agent waits (its card is on its way); `unknownSeen`: when the list first named each.
+let spawnsInFlight = 0
+const ADOPT_WAIT_MS = 5000
+const unknownSeen = new Map<string, number>()
+// Helpers given a card here, for an agent.spawn of Duckherd's that turns up after all.
+const adopted = new Set<string>()
+// Files changed by a helper not yet followed (a foreground one is adopted only when its Agent call answers, after its work):
+// kept by its id, for its card's files and its checkout once it is adopted. The latest 20 helpers.
+const untrackedEdits = new Map<string, { path: string; added: number; removed: number }[]>()
+function keepUntrackedEdits(id: string, touched: { path: string; added: number; removed: number }[]) {
+  const files = untrackedEdits.get(id) ?? []
+  for (const t of touched) {
+    const was = files.find(f => f.path === t.path)
+    if (was === undefined) files.push({ ...t })
+    else Object.assign(was, { added: was.added + t.added, removed: was.removed + t.removed })
+  }
+  untrackedEdits.delete(id)
+  untrackedEdits.set(id, files)
+  for (const old of [...untrackedEdits.keys()].slice(0, Math.max(0, untrackedEdits.size - 20))) untrackedEdits.delete(old)
+}
+async function adoptHelper($: $, found: { id: string; description: string; prompt?: string; model?: string; parent?: string; toolUseId?: string; isListed?: boolean }) {
+  const { id } = found
+  if (tracked.has(id) || (await read($, agents)).some(a => a.id === id)) return
+  const at = await $.clock.now()
+  const named = takeName(id)
+  const n = (await update($, letters, x => (x ?? 0) + 1)) - 1
+  const letter = named ?? letterFor(n)
+  const forTask = (await read($, task))?.replace(/\s*\(branch [^)]+\)\s*$/i, '').trim()
+  const earlier = untrackedEdits.get(id)
+  untrackedEdits.delete(id)
+  const view: AgentView = {
+    ...(forTask ? { task: forTask } : {}),
+    id,
+    letter,
+    color: helperColor(n, letter, id, found.model),
+    kind: 'helper',
+    description: found.description,
+    status: 'running',
+    startedAt: at,
+    steps: [],
+    ...(earlier !== undefined ? { files: earlier } : {}),
+    ...(found.model !== undefined ? { model: found.model } : {}),
+    ...(found.parent !== undefined ? { parent: found.parent } : {}),
+  }
+  if (found.toolUseId !== undefined && found.toolUseId !== '' && found.parent === undefined) helperOfCall.set(found.toolUseId, id)
+  tracked.add(id)
+  runningHelpers.add(id)
+  adopted.add(id)
+  // Its Agent call's shared-checkout record (one of the same description no helper holds yet) now belongs to it, so the
+  // rule still counts it while it runs.
+  const checkoutRun = found.parent === undefined ? [...checkoutRuns].find(([, r]) => r.helper === undefined && r.description === found.description) : undefined
+  if (checkoutRun !== undefined) {
+    checkoutRun[1].helper = id
+    checkoutRunOf.set(id, checkoutRun)
+  }
+  for (const f of earlier ?? []) await noteEditedCheckout($, id, absPath(f.path))
+  if (found.isListed === true) seenListed.add(id)
+  unknownSeen.delete(id)
+  void keepAwakeSync($)
+  await updateAgents($, list => (list.some(a => a.id === id) ? list : [...list, view]))
+  await rememberHelperId($, id, at)
+  if (found.parent === undefined) {
+    if (found.prompt !== undefined && found.prompt.trim() !== '') {
+      keptBriefs.set(id, { description: found.description, prompt: clipBlock(redactSecrets(found.prompt), BRIEF_CHARS), ...(found.model !== undefined ? { model: found.model } : {}), status: 'running', at })
+      void saveBriefs($)
+    }
+    await stepStarted($, id, found.description)
+  }
+}
+
+// A helper resumed under the id it had: its card goes back to running (not a second card), and it is followed again.
+async function resumeCard($: $, id: string, card: AgentView) {
+  if (card.status !== 'running') liveAfterFinish.add(id)
+  await updateAgents($, list => list.map(a => (a.id === id ? { ...a, status: 'running' as const, endedAt: undefined } : a)))
+  // An end that wasn't a plain finish is undone (its note, its step, its shared-checkout record).
+  await retrack($, id, card)
+}
+
+// A foreground helper's report, as its Agent call answers (or a finish notice's result): kept for an end its turn never
+// brings, and already read by the lead duck. Only for a helper still followed.
+function reportCameBack(id: string, text: string) {
+  if (!tracked.has(id) || text.trim() === '') return
+  lastSaid.set(id, text)
+  reportReached.add(id)
+}
+
+// Helpers a finish notice names (not a notice of one gone to wait on its background work), still followed: finished once
+// Claude Code lists them as ended, checked again for a few seconds while its list catches up, so the note of an end that
+// wasn't a plain finish (or the nudge after a stop) goes with the notice. One whose turn's end never came takes how it
+// ended from the list, as an end Duckherd missed.
+const SETTLE_WAIT_MS = 5000
+async function settleNamed($: $, text: string) {
+  if (!/<status>(completed|failed|killed)<\/status>/.test(text) || /waiting on its own background work/i.test(text)) return
+  const named = [...tracked].filter(id => namesId(text, id))
+  if (named.length === 0) return
+  const until = (await $.clock.now()) + SETTLE_WAIT_MS
+  for (;;) {
+    for (const id of named) {
+      if (!tracked.has(id) || ending.has(id) || finishing.has(id) || turnEnding.has(id)) continue
+      const status = await $.agent
+        .list()
+        .then(list => list.find(x => x.id === id)?.status)
+        .catch(() => undefined)
+      if (status !== 'completed' && status !== 'failed' && status !== 'killed') continue
+      if (!lastTurns.has(id)) {
+        endMissed.add(id)
+        lastTurns.set(id, { answer: noticeResult(text) ?? '', failed: status !== 'completed' })
+      }
+      await finishHelper($, id)
+    }
+    if (!named.some(id => tracked.has(id) || ending.has(id) || finishing.has(id)) || (await $.clock.now()) >= until) return
+    await $.clock.sleep(250)
+  }
+}
+
+// What goes with a helper's report as it reaches the lead duck: above it, a line saying it is helper text should it read as
+// orders to the lead (ordersMarker); below it, the helpers' notes (a partial test run, its finish waited for first) and,
+// for a report (not a start's acknowledgement or a refusal), the nudge to start helper steps not started, once for the
+// same steps.
+async function reportLines($: $, text: string, reporting: readonly string[], isReport: boolean): Promise<{ above: string[]; below: string[] }> {
+  const why = ordersToLead(text)
+  const theirs: string[] = []
+  for (const id of reporting) {
+    await finishing.get(id)
+    const note = leadNotes.get(`tests:${id}`)
+    if (note !== undefined) theirs.push(note)
+    leadNotes.delete(`tests:${id}`)
+  }
+  const steps = await read($, plan)
+  const waiting = JSON.stringify(steps.filter(s => s.state === 'todo').map(s => s.text))
+  // A helper the lead duck stopped: its end brings the nudge, with the plan as the stop leaves it.
+  const isStopped = reporting.some(id => stoppedByLead.has(id))
+  const nudge = isReport && !isStopped && waiting !== nudgedFor ? waitingNudge(steps) : undefined
+  if (nudge !== undefined) {
+    nudgedFor = waiting
+    leadNotes.delete('nudge')
+  }
+
+  return { above: why === undefined ? [] : [ordersMarker(why)], below: [...theirs, ...(nudge === undefined ? [] : [nudge])] }
+}
+
+// A finish notice's result: none for a helper only gone to wait on its background work (that result is interim).
+function noticeResult(text: string): string | undefined {
+  if (!/<status>completed<\/status>/.test(text) || /waiting on its own background work/i.test(text)) return undefined
+
+  return /<result>([\s\S]*?)<\/result>/.exec(text)?.[1]
+}
+
+function agentReport(result: unknown): { agentId?: string; text: string } | undefined {
+  if (typeof result === 'string') return LAUNCHED.test(result) ? undefined : { text: result }
+  if (typeof result !== 'object' || result === null) return undefined
+  const r = result as { status?: unknown; agentId?: unknown; content?: unknown }
+  if (r.status !== 'completed') return undefined
+  const text = Array.isArray(r.content) ? r.content.map(b => (typeof b === 'object' && b !== null && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : '')).filter(Boolean).join('\n') : ''
+
+  return { ...(typeof r.agentId === 'string' ? { agentId: r.agentId } : {}), text }
+}
+
 // Simulators a helper booted. A helper's command that may boot one is bracketed by a look at what's booted: what's new is
 // the helper's, and what it names it uses. When it finishes, the ones it booted are shut down, unless
 // another helper still at work booted or used them too.
-const SIM_COMMAND = /\b(simctl|xcodebuild|xcrun|Simulator|maestro|detox|expo run:ios|flutter run|run-ios|fastlane)\b/
 const simsBooted = new Map<string, Set<string>>()
 const simsUsed = new Map<string, Set<string>>()
 
@@ -1958,7 +2656,7 @@ async function cleanUpAfter($: $, helper: AgentView | undefined, id: string) {
   const browser = helperBrowsers.get(id)
   helperBrowsers.delete(id)
   void shutDownHelperSims($, id)
-  const who = helper !== undefined ? `Helper ${helper.letter}` : 'A helper'
+  const who = helper !== undefined ? `Helper ${helperTag(helper)}` : 'A helper'
   let stopped = 0
   const left: string[] = []
   for (const job of jobs) {
@@ -2007,10 +2705,23 @@ const RUN_PASSED = [
   /^\s*\d+ passing\b(?![\s\S]*\d+ failing)/m,
   /^OK \(\d+ tests?\b/m,
 ]
-const SAYS_PASS = /\b(all )?(the )?tests? (all )?(pass|passed|passing|are green|green)\b|\b0 fail(ed|ures?)?\b|\bno (test )?failures\b/i
+// Only an explicit statement about tests, specs or a suite passing, or pass/fail counts: "checked", "verified" or
+// "all good" on their own, or "no failures" about something else, claim nothing about tests; a quoted "tests pass"
+// is the phrase being named, not a claim.
+const SAYS_PASS = new RegExp([
+  String.raw`(?<!["'“‘])\b(?:tests?|specs?|test suites?|suites?)\s+(?:all\s+)?(?:pass|passes|passed|passing|are\s+(?:all\s+)?(?:green|passing)|is\s+(?:green|passing))\b(?!["'”’])`,
+  String.raw`(?<!["'“‘])\b(?:all|every)\s+(?:the\s+)?(?:\d+\s+)?(?:tests?|specs?)\s+(?:pass|passes|passed|passing|are\s+green)\b(?!["'”’])`,
+  String.raw`\b\d+\s+(?:tests?\s+|specs?\s+)?(?:pass|passes|passed|passing)\b`,
+  String.raw`\b(?:0|no|zero)\s+(?:tests?|specs?)\s+(?:fail|failed|failing|failures?)\b`,
+  String.raw`\b(?:0|no|zero)\s+(?:test|spec)\s+failures?\b`,
+  String.raw`\b(?:pass|passed|passing)\b[\s,;:()-]*\d+\s+(?:fail|failed|failing|failures?)\b`,
+  String.raw`\b0\s+(?:fail|failed|failures?)\b[\s,;:()-]*\d*\s*(?:pass|passed|passing)\b`,
+  String.raw`\b\d+\s+(?:pass|passed|passing)\b.{0,20}\b0\s+(?:fail|failed|failures?)\b`,
+].join('|'), 'i')
 // A helper's test runs, oldest first (the last 12): passed, failed, or started in the background with its result not
-// yet seen; partial when it ran only some tests or hid its exit status. `order` places it among the helper's calls.
-type TestRun = { order: number; command: string; result: 'passed' | 'failed' | 'unseen'; part?: 'filtered' | 'masked'; job?: string; readsOutput?: true }
+// yet seen; partial when it ran only some tests or hid its exit status. `order` places it among the helper's calls; `suite`
+// is which tests it ran; `shared` marks a failure that other work on the same command line may own.
+type TestRun = { order: number; suite: string; command: string; result: 'passed' | 'failed' | 'unseen'; part?: 'filtered' | 'masked'; job?: string; readsOutput?: true; shared?: true }
 const testRuns = new Map<string, TestRun[]>()
 // Each helper's last file edit, by the same order: a run before it tested other code.
 const lastEdits = new Map<string, number>()
@@ -2208,16 +2919,16 @@ function hidesExit(segs: { raw: string; sep: string }[], i: number, around: stri
   return false
 }
 
-// The segment that runs a test, if any: a runner leads it, after VAR=x prefixes and wrappers like env/time/npx,
-// or it hands one to a shell (`bash -c "…"`, `zsh -lc '…'`) or runs one inside $( … ). Masked when its exit status
-// doesn't reach the end (inside $( … ) it never does); narrowed when it picks some of the tests. `around` is the
-// text of the commands it sits in, for a `set -e` or pipefail there.
-type TestSegment = { segment: string; masked: boolean; narrowed: boolean; dirs: string[]; base: string }
-function testSegment(command: string, depth = 0, around = command): TestSegment | undefined {
-  if (depth > 4) return undefined
+// The segments that run a test: a runner leads each, after VAR=x prefixes and wrappers like env/time/npx, or it hands
+// one to a shell (`bash -c "…"`, `zsh -lc '…'`) or runs one inside $( … ). Masked when its exit status doesn't reach the
+// end (inside $( … ) it never does); narrowed when it picks some of the tests. `around` is the text of the commands it
+// sits in, for a `set -e` or pipefail there. `suite` says which tests it runs: the runner and the folder it runs in.
+type TestSegment = { segment: string; masked: boolean; narrowed: boolean; dirs: string[]; base: string; suite: string }
+function testSegments(command: string, depth = 0, around = command): TestSegment[] {
+  if (depth > 4) return []
+  const out: TestSegment[] = []
   for (const inner of substitutions(command)) {
-    const found = testSegment(inner, depth + 1, `${around}\n${inner}`)
-    if (found !== undefined) return { ...found, masked: true }
+    for (const found of testSegments(inner, depth + 1, `${around}\n${inner}`)) out.push({ ...found, masked: true })
   }
   const segs = commandSegments(command)
   for (const [i, { raw, bare }] of segs.entries()) {
@@ -2232,22 +2943,49 @@ function testSegment(command: string, depth = 0, around = command): TestSegment 
       while (k < said.length && (/^\w+=/.test(said[k]!) || WRAPPERS.has(said[k]!))) k++
       let takesBody = false
       for (k++; k < said.length && /^-/.test(said[k]!); k++) if (/^-[A-Za-z]*c[A-Za-z]*$/.test(said[k]!)) takesBody = true
-      const inner = takesBody && said[k] !== undefined ? testSegment(said[k]!, depth + 1, `${around}\n${raw}`) : undefined
-      if (inner !== undefined) return { ...inner, segment: raw.trim(), masked: inner.masked || hidesExit(segs, i, around) }
+      const inner = takesBody && said[k] !== undefined ? testSegments(said[k]!, depth + 1, `${around}\n${raw}`) : []
+      if (inner.length > 0) {
+        for (const found of inner) out.push({ ...found, segment: raw.trim(), masked: found.masked || hidesExit(segs, i, around) })
+        continue
+      }
       if (takesBody) continue
     }
     const run = words.slice(at).join(' ')
-    if (TEST_COMMAND.test(run)) {
+    const runner = TEST_COMMAND.exec(run)?.[0]
+    if (runner !== undefined) {
       // Its arguments as the runner gets them: a quoted path is a path.
       const said = shellWords(raw.trim())
       let k = 0
       while (k < said.length && (/^\w+=/.test(said[k]!) || WRAPPERS.has(said[k]!))) k++
+      const base = folderBefore(segs, i)
 
-      return { segment: raw.trim(), masked: hidesExit(segs, i, around), ...narrowedBy(said.slice(k).join(' ')), base: folderBefore(segs, i) }
+      out.push({ segment: raw.trim(), masked: hidesExit(segs, i, around), ...narrowedBy(said.slice(k).join(' ')), base, suite: `${base}\n${runner.trim().replace(/^\//, '')}` })
     }
   }
 
-  return undefined
+  return out
+}
+
+// Commands that run beside a test run without being one, whose failing would not be the tests' own: a folder change, a
+// print, the tail or grep a run is piped into.
+const TRIVIAL = new Set(['cd', 'export', 'set', 'unset', 'true', 'false', ':', 'echo', 'printf', 'tail', 'head', 'grep', 'egrep', 'rg', 'tee', 'wc', 'sort', 'uniq', 'cut', 'tr', 'cat', 'pwd', 'sleep', 'date', 'source', '.'])
+
+// Whether a command line does something besides the test runs in it (a scan, a build, another test run), so that its exit
+// status and output are not the test run's alone.
+function hasOtherWork(command: string, found: TestSegment[]): boolean {
+  if (found.length > 1) return true
+  if (substitutions(command).length > 0) return true
+  for (const { raw } of commandSegments(command)) {
+    const words = shellWords(raw.trim())
+    let k = 0
+    while (k < words.length && (/^\w+=/.test(words[k]!) || WRAPPERS.has(words[k]!))) k++
+    const program = (words[k] ?? '').replace(/^.*\//, '')
+    if (program === '' || TRIVIAL.has(program) || found.some(f => raw.includes(f.segment) || f.segment.includes(raw.trim()))) continue
+
+    return true
+  }
+
+  return false
 }
 
 // A helper's test command, noted with its real result: the tool call errs on a nonzero exit, and the output may show
@@ -2257,31 +2995,37 @@ function testSegment(command: string, depth = 0, around = command): TestSegment 
 // are a failed run, the runner's own summary with none failed a passing full run, and only output that says neither
 // leaves it partial.
 async function noteTestRun($: $, helper: string, command: string, ran: { deny?: unknown; isError?: boolean; result?: unknown; text?: unknown }, order: number): Promise<boolean> {
-  const found = testSegment(command)
-  if (found === undefined) return false
+  const parts = testSegments(command)
+  if (parts.length === 0) return false
   const out = (typeof ran.result === 'object' && ran.result !== null ? ran.result : {}) as { stdout?: unknown; stderr?: unknown; backgroundTaskId?: unknown; interrupted?: unknown }
   if (ran.deny !== undefined || out.interrupted === true || (ran.isError === true && REFUSED.test(resultText(ran.result)))) return true
   const text = [ran.text, typeof ran.result === 'string' ? ran.result : '', out.stdout, out.stderr].filter(t => typeof t === 'string').join('\n')
   const failed = ran.isError === true || TEST_FAILED.test(text)
-  const narrowed = found.narrowed || (found.dirs.length > 0 && !(await coversAllTests($, found.base, found.dirs)))
-  const bgId = typeof out.backgroundTaskId === 'string' && out.backgroundTaskId !== '' && !failed ? out.backgroundTaskId : undefined
-  // A full run with its exit status hidden: what it printed says how it ended (in the background, once it ends).
-  const readsOutput = found.masked && !narrowed && !failed
-  const isRead = readsOutput && bgId === undefined && RUN_PASSED.some(r => r.test(text))
-  const part = found.masked && !failed && !isRead && (narrowed || bgId === undefined) ? ('masked' as const) : narrowed ? ('filtered' as const) : undefined
-  // Sent to the background (run_in_background, Ctrl+B, or past its timeout): what came back so far is not its result.
-  // Its notice settles it, unless it ran only some of the tests with its exit status hidden as well.
-  const bg = bgId !== undefined && !(found.masked && narrowed) ? bgId : undefined
-  if (bg !== undefined) testJobs.set(bg, helper)
-  const run: TestRun = {
-    order,
-    command: clipText(found.masked ? command.trim() : found.segment, 80),
-    result: failed ? 'failed' : bg !== undefined ? 'unseen' : 'passed',
-    ...(part !== undefined ? { part } : {}),
-    ...(bg !== undefined ? { job: bg } : {}),
-    ...(bg !== undefined && readsOutput ? { readsOutput: true as const } : {}),
+  // A line with several runs, or other work beside one (a scan, a build): the failure it shows may not be the run's own.
+  const isShared = failed && hasOtherWork(command, parts)
+  for (const found of parts) {
+    const narrowed = found.narrowed || (found.dirs.length > 0 && !(await coversAllTests($, found.base, found.dirs)))
+    const bgId = typeof out.backgroundTaskId === 'string' && out.backgroundTaskId !== '' && !failed ? out.backgroundTaskId : undefined
+    // A full run with its exit status hidden: what it printed says how it ended (in the background, once it ends).
+    const readsOutput = found.masked && !narrowed && !failed
+    const isRead = readsOutput && bgId === undefined && RUN_PASSED.some(r => r.test(text))
+    const part = found.masked && !failed && !isRead && (narrowed || bgId === undefined) ? ('masked' as const) : narrowed ? ('filtered' as const) : undefined
+    // Sent to the background (run_in_background, Ctrl+B, or past its timeout): what came back so far is not its result.
+    // Its notice settles it, unless it ran only some of the tests with its exit status hidden as well.
+    const bg = bgId !== undefined && !(found.masked && narrowed) ? bgId : undefined
+    if (bg !== undefined) testJobs.set(bg, helper)
+    const run: TestRun = {
+      order,
+      suite: found.suite,
+      command: clipText(found.masked ? command.trim() : found.segment, 80),
+      result: failed ? 'failed' : bg !== undefined ? 'unseen' : 'passed',
+      ...(part !== undefined ? { part } : {}),
+      ...(bg !== undefined ? { job: bg } : {}),
+      ...(bg !== undefined && readsOutput ? { readsOutput: true as const } : {}),
+      ...(isShared ? { shared: true as const } : {}),
+    }
+    testRuns.set(helper, [...(testRuns.get(helper) ?? []), run].slice(-12))
   }
-  testRuns.set(helper, [...(testRuns.get(helper) ?? []), run].slice(-12))
 
   return true
 }
@@ -2293,14 +3037,14 @@ async function noteTestJobDone($: $, text: string) {
     const job = /<task-id>([A-Za-z0-9_-]{1,80})<\/task-id>/.exec(notice)?.[1]
     const helper = job === undefined ? undefined : testJobs.get(job)
     if (job === undefined || helper === undefined) continue
-    const run = (testRuns.get(helper) ?? []).find(r => r.job === job)
+    const settled = (testRuns.get(helper) ?? []).filter(r => r.job === job)
     testJobs.delete(job)
-    if (run === undefined) continue
+    if (settled.length === 0) continue
     const status = /<status>(\w+)<\/status>/.exec(notice)?.[1]
     const code = /exit code (\d+)/.exec(notice)?.[1]
     if (status !== 'completed' && status !== 'failed') continue
     // A run whose exit status was hidden: the notice's exit is the pipe's last command, so only its output says.
-    let failed = run.readsOutput !== true && (status === 'failed' || (code !== undefined && code !== '0'))
+    let failed = settled[0]!.readsOutput !== true && (status === 'failed' || (code !== undefined && code !== '0'))
     let isRead = false
     const file = /<output-file>([^<\n]+\/tasks\/([A-Za-z0-9_-]+)\.output)<\/output-file>/.exec(notice)
     if (!failed && file !== null && file[2] === job) {
@@ -2310,15 +3054,44 @@ async function noteTestJobDone($: $, text: string) {
         isRead = RUN_PASSED.some(r => r.test(tail.stdout))
       }
     }
-    run.result = failed ? 'failed' : 'passed'
-    if (run.readsOutput === true && !failed && !isRead) run.part = 'masked'
-    run.job = undefined
-    run.readsOutput = undefined
+    for (const run of settled) {
+      run.result = failed ? 'failed' : 'passed'
+      if (run.readsOutput === true && !failed && !isRead) run.part = 'masked'
+      if (failed && settled.length > 1) run.shared = true
+      run.job = undefined
+      run.readsOutput = undefined
+    }
   }
 }
 
-// Its answer held to its test runs since its last edit: undefined when it claims nothing about the tests. The last
-// of them failing, or none of them a full run, is a doubt; so is a run made before the code it tests last changed.
+async function readTestNotices($: $, id: string) {
+  const rows = await $.session.messages({ agentId: id }).catch(() => undefined)
+  if (!Array.isArray(rows)) return
+  const said = rows.filter(r => r.role === 'user' && r.text.includes('<task-notification>')).map(r => r.text).join('\n')
+  if (said !== '') await noteTestJobDone($, said)
+}
+
+// Whether a report itself states failures: a failing count, "failed", "still failing", "doesn't pass". "0 failed", "no
+// failures" and "fail 0" do not.
+const NEGATED_FAIL = /\b(?:0|no|zero|without|never|nothing|none)\s+(?:\w+\s+)?(?:fail\w*|errors?)\b|\bfail(?:s|ed|ing|ures?)?\s*[:=]?\s*(?:0|zero|none)\b/gi
+const STATES_FAIL = /\bfail(?:s|ed|ing|ures?)?\b(?!-\w)|\b[1-9]\d*\s+errors?\b|\b(?:not|n't)\s+(?:all\s+)?pass(?:ing|es|ed)?\b|\bnot\s+green\b/i
+const statesFailure = (text: string) => STATES_FAIL.test(text.replace(NEGATED_FAIL, ' '))
+// A pass claim about all the tests ("all tests pass", "the tests pass", "tests are green"), not a count for one run
+// ("34/34 pass", "306 pass") or a named one ("install tests pass"); "all tests pass except …" is not one either.
+const BLANKET_PASS = new RegExp(
+  [
+    String.raw`\b(?:all|every)\b[^.,;:\n]{0,25}\b(?:tests?|specs?|suites?)\b[^.,;:\n]{0,12}\b(?:pass|passes|passed|passing|green|ok)\b(?![^.\n]{0,40}\b(?:except|but|apart from|other than|besides|aside from)\b)`,
+    String.raw`(?:^|[.,;:(\n-]\s*|\b(?:the|its|my|our|full|whole|and|now|so|that|these|those)\s+)(?:tests?|specs?|test suites?|suites?)\s+(?:all\s+)?(?:pass|passes|passed|passing|(?:is|are)\s+(?:all\s+)?(?:green|passing))\b(?![^.\n]{0,40}\b(?:except|but|apart from|other than|besides|aside from)\b)`,
+  ].join('|'),
+  'i',
+)
+
+// Its answer held to its test runs since its last edit: undefined when it claims nothing about the tests. Each suite (a
+// runner in a folder) is judged by its own latest runs: a failed latest run, or none of them a full run, is a doubt; so
+// is a run made before the code it tests last changed. A failure the report states itself is no false claim: a count
+// of passes beside the failures ("306 pass, 2 fail") claims no more, and a failure on a line that ran other work too
+// (a scan after the tests) may be that work's, when the report names a failure. A clear "all tests pass" against a failed
+// run of its own is flagged all the same.
 function checkTestClaim(id: string, answer: string): { testsSeen?: 'passed'; claimDoubt?: string; unseen?: true; partial?: true } {
   const runs = testRuns.get(id) ?? []
   const edited = lastEdits.get(id) ?? -1
@@ -2326,33 +3099,83 @@ function checkTestClaim(id: string, answer: string): { testsSeen?: 'passed'; cla
   lastEdits.delete(id)
   for (const [job, who] of testJobs) if (who === id) testJobs.delete(job)
   if (!SAYS_PASS.test(answer)) return {}
+  const admits = statesFailure(answer)
+  const blanket = BLANKET_PASS.test(answer)
   const last = runs[runs.length - 1]
-  if (last === undefined) return { claimDoubt: 'says the tests pass, but ran none the mod saw' }
+  if (last === undefined) return admits && !blanket ? {} : { claimDoubt: 'says the tests pass, but ran none the mod saw' }
   const fresh = runs.filter(r => r.order > edited)
   const latest = fresh[fresh.length - 1]
   if (latest === undefined) return { claimDoubt: `says the tests pass, but its last test run came before its last edit (${last.command})` }
-  if (latest.result === 'failed') return { claimDoubt: `says the tests pass, but its last test run failed (${latest.command})` }
-  const full = fresh.filter(r => r.part === undefined).pop()
-  if (full === undefined && latest.part === 'masked') return { claimDoubt: `says the tests pass, but its test run's exit status was hidden by a pipe, || or ; and its output didn't say how it ended (${latest.command})`, partial: true }
-  if (full === undefined) return { claimDoubt: `says the tests pass, but since its last edit it ran only some of them (${latest.command})`, partial: true }
-  if (full.result === 'failed') return { claimDoubt: `says the tests pass, but its last full test run failed (${full.command})` }
-  if (full.result === 'unseen') return { claimDoubt: `says the tests pass; its tests ran in the background, result not seen (${full.command})`, unseen: true }
+  const suites = new Map<string, TestRun[]>()
+  for (const r of fresh) suites.set(r.suite, [...(suites.get(r.suite) ?? []), r])
+  const failed: { run: TestRun; isFull: boolean }[] = []
+  let unseen: TestRun | undefined
+  let partial: TestRun | undefined
+  let passed = false
+  for (const rs of suites.values()) {
+    const newest = rs[rs.length - 1]!
+    const full = rs.filter(r => r.part === undefined).pop()
+    if (newest.result === 'failed') failed.push({ run: newest, isFull: false })
+    else if (full === undefined) partial = newest
+    else if (full.result === 'failed') failed.push({ run: full, isFull: true })
+    else if (full.result === 'unseen') unseen = full
+    else passed = true
+  }
+  if (failed.length > 0) {
+    // The report owning up to a failure: silent for a run whose failure may be other work's, and for a plain count of passes.
+    const doubted = failed.filter(f => !(admits && (f.run.shared === true || !blanket))).pop()
+    if (doubted === undefined) return {}
+    const { run, isFull } = doubted
+
+    return { claimDoubt: `says the tests pass, but its last ${isFull ? 'full ' : ''}test run failed (${run.command})${run.shared === true ? ', which also ran other things, so the failure may be theirs' : ''}` }
+  }
+  if (unseen !== undefined) return { claimDoubt: `says the tests pass; its tests ran in the background, result not seen (${unseen.command})`, unseen: true }
+  if (!passed && partial !== undefined && partial.part === 'masked') return { claimDoubt: `says the tests pass, but its test run's exit status was hidden by a pipe, || or ; and its output didn't say how it ended (${partial.command})`, partial: true }
+  if (!passed && partial !== undefined) return { claimDoubt: `says the tests pass, but since its last edit it ran only some of them (${partial.command})`, partial: true }
 
   return { testsSeen: 'passed' }
 }
 
 // A helper truly done: its report kept, what it left running stopped, a note sent.
 async function finishHelper($: $, id: string) {
+  // Once: a second word of the same end (its turn, SubagentStop, Claude Code's list) finds it settled or being settled.
+  if (!tracked.has(id) || ending.has(id)) return
+  ending.add(id)
+  try {
+    await finishHelperNow($, id)
+  } finally {
+    ending.delete(id)
+  }
+}
+
+async function finishHelperNow($: $, id: string) {
   const turn = lastTurns.get(id) ?? { answer: '', failed: false }
   lastTurns.delete(id)
   tracked.delete(id)
   runningHelpers.delete(id)
+  void keepAwakeSync($)
+  const isMissed = endMissed.delete(id)
+  const isFromWaiting = fromWaiting.delete(id)
+  const isReached = reportReached.delete(id)
+  endSeen.delete(id)
+  // One the watchdog stopped: the lead duck was told then.
+  const stoppedByMod = stuckChecks.get(id)?.isStopped === true
   stuckChecks.delete(id)
   failures.delete(id)
-  const answer = turn.answer || handbacks.get(id) || ''
+  const answer = turn.answer || handbacks.get(id) || lastSaid.get(id) || ''
   handbacks.delete(id)
+  lastSaid.delete(id)
+  helperEndedAt = await $.clock.now()
+  // Nothing came back: no last words, no hand-back. Its step isn't done, and the lead duck hears. Unless its end itself
+  // was missed: then its words were missed too, and may well have reached the lead duck: not known, rather than none.
+  const noReport = answer.trim() === ''
+  const isUnknown = (isMissed || isFromWaiting) && noReport && !turn.failed
+  const isOk = !turn.failed && (!noReport || isUnknown)
   for (const key of [...editing.keys()]) if (key.startsWith(`${id}|`)) editing.delete(key)
   void shareEditing($)
+  // A background test run whose finish notice never reached the mod (session.append sent past it): read from its own
+  // conversation, where the notice woke it.
+  if ([...testJobs.values()].includes(id)) await readTestNotices($, id)
   const { unseen, partial, ...claim } = checkTestClaim(id, answer)
   const was = (await read($, agents)).find(a => a.id === id)
   void cleanUpAfter($, was, id)
@@ -2364,7 +3187,7 @@ async function finishHelper($: $, id: string) {
   await updateAgents($, list =>
     list.map(a =>
       a.id === id
-        ? { ...a, status: turn.failed ? ('failed' as const) : ('done' as const), endedAt: at, result: firstSentence(answer), report: clipBlock(answer, 12000), asking: undefined, background: undefined, ...(diff.length > 0 ? { diff } : {}), ...claim }
+        ? { ...a, status: isOk ? ('done' as const) : ('failed' as const), endedAt: at, result: firstSentence(answer), report: clipBlock(answer, 12000), asking: undefined, background: undefined, ...(diff.length > 0 ? { diff } : {}), ...claim }
         : a,
     ),
   )
@@ -2380,10 +3203,35 @@ async function finishHelper($: $, id: string) {
   void $.clock.after(15000, () => readHelperTokens($, id))
   // A helper started by the lead duck: its plan step moves on, and its changes go with its report. One started by
   // another helper reports to that one.
-  if (finished !== undefined && finished.parent === undefined) await stepReported($, id, !turn.failed)
-  // Finished well: its brief goes. Failed or stopped: what it got done is kept with it, for a retry.
+  const isTop = finished !== undefined && finished.parent === undefined
+  const step = isTop ? await stepReported($, id, isOk) : undefined
+  // An end that wasn't a plain finish heard from its turn: undone should the helper turn out alive.
+  if (!isOk || isMissed || isFromWaiting) endUndo.set(id, { ...(step !== undefined ? { step } : {}) })
+  else endUndo.delete(id)
+  const isStoppedByLead = stoppedByLead.delete(id)
+  // An end Claude Code announces with its own notice (one it heard, not found from its list): a wake waits for that notice,
+  // unless it already came.
+  if (isTop && !isMissed && !isFromWaiting && !noticeHeard.has(id)) noticesDue.set(id, at)
+  noticeHeard.delete(id)
+  // The lead duck stopped it: no note of its end, but steps left not started get the usual nudge (once for the same
+  // steps), with its next tool result or prompt, as a helper's report would bring it.
+  if (isStoppedByLead && finished !== undefined && isTop) {
+    const steps = await read($, plan)
+    const waiting = JSON.stringify(steps.filter(st => st.state === 'todo').map(st => st.text))
+    const nudge = waiting === nudgedFor ? undefined : waitingNudge(steps)
+    if (nudge !== undefined) {
+      nudgedFor = waiting
+      leadNotes.set('nudge', nudge)
+      // At rest, it is woken for it (once, with any ends); at work, it rides on its turn, or wakes it as that turn ends.
+      if (leadSince === undefined) wakeLead($)
+    }
+  }
+  if (finished !== undefined && isTop && !stoppedByMod && !isStoppedByLead && (!isOk || isUnknown || isFromWaiting || (isMissed && !isReached))) {
+    noteEnd($, id, endedNote(finished, { failed: turn.failed, noReport: noReport && !isUnknown, missed: isMissed, unknown: isUnknown, fromWaiting: isFromWaiting }, diff, answer), isMissed || isFromWaiting)
+  }
+  // Finished well: its brief goes. Failed or stopped (or how it ended not known): what it got done is kept with it, for a retry.
   const brief = keptBriefs.get(id)
-  const isStopped = turn.failed || brief?.status === 'failed'
+  const isStopped = !isOk || isUnknown || brief?.status === 'failed'
   if (brief !== undefined && !isStopped) keptBriefs.delete(id)
   if (brief !== undefined && isStopped) {
     const lastSteps = (finished?.steps ?? []).filter(st => st.state === 'done').slice(-3).map(st => st.text)
@@ -2395,9 +3243,9 @@ async function finishHelper($: $, id: string) {
   // Tests that ran only in part (some of them, or with how they ended unseen) aren't worth a turn of their own: a note
   // with the report. A claim the runs contradict, or none ran, is.
   if (finished !== undefined && claim.claimDoubt !== undefined && partial === true) {
-    noteForLead(`tests:${id}`, `Helper ${finished.letter}'s "tests pass" rests on a partial test run (quoted below): count its tests as not checked in full.`, { 'what the mod saw': `helper ${finished.letter} ${claim.claimDoubt}` })
+    noteForLead(`tests:${id}`, `Helper ${helperTag(finished)}'s "tests pass" rests on a partial test run (quoted below): count its tests as not checked in full.`, { 'what the mod saw': `helper ${finished.letter} ${claim.claimDoubt}` })
   } else if (finished !== undefined && claim.claimDoubt !== undefined) {
-    relay($, unseen === true ? `Heads up: helper ${finished.letter} says its tests pass, but they ran in the background and the mod didn't see the result (quoted below). Check the result before counting them as passing.` : `Heads up: helper ${finished.letter}'s claim about its tests doesn't match the test runs the mod saw (quoted below). Don't count its tests as passing until they're re-run.`, {
+    relay($, unseen === true ? `Heads up: helper ${helperTag(finished)} says its tests pass, but they ran in the background and the mod didn't see the result (quoted below). Check the result before counting them as passing.` : `Heads up: helper ${helperTag(finished)}'s claim about its tests doesn't match the test runs the mod saw (quoted below). Don't count its tests as passing until they're re-run.`, {
       quoted: { 'what the mod saw': `helper ${finished.letter} ${claim.claimDoubt}` },
     })
   }
@@ -2507,8 +3355,7 @@ async function helperDiff($: $, a: AgentView): Promise<HelperFile[]> {
 
 // ---------------------------------------------------------------- the day's helpers
 
-// Helpers finished each day, across sessions, for the Learn tab's line on today.
-// And for the day's summary, across every lead duck: the tokens used (the lead ducks' and their helpers', every
+// Helpers finished each day, across sessions. And for the day's summary, across every lead duck: the tokens used (the lead ducks' and their helpers', every
 // request's), the same by kind and model in `spend`, and the tasks worked on. `peaks`: each helper's peak context by id.
 type HelperDay = { done: number; failed: number; models: Record<string, number>; tokens?: number; spend?: Spend; tasks?: string[]; peaks?: Record<string, number> }
 async function helperDays($: $): Promise<Record<string, HelperDay>> {
@@ -2567,7 +3414,7 @@ function isOlderVersion(a: string, b: string): boolean | undefined {
 
 // `/duckherd doctor`: one look at the whole setup, each problem with what to do about it.
 async function doctorReport($: $): Promise<string> {
-  await refreshMemory($)
+  await refreshMemory($, true)
   const mem = await read($, memory)
   const now = await $.clock.now()
   const lines: string[] = []
@@ -2582,10 +3429,11 @@ async function doctorReport($: $): Promise<string> {
   if (idle.length > 0) warn(`${idle.length} session${idle.length === 1 ? '' : 's'} idle over an hour (${idle.slice(0, 3).map(m => m.name).join(', ')}) holding ${sizeText(idle.reduce((n, m) => n + m.mb, 0))}`, 'close them in the Sessions tab if you\'re done with them')
   else ok('No session has sat idle for over an hour holding memory')
   const stuck = (await read($, agents)).filter(a => a.status === 'running' && stuckChecks.get(a.id)?.askedAt !== undefined)
-  if (stuck.length > 0) warn(`Helper${stuck.length === 1 ? '' : 's'} ${stuck.map(a => a.letter).join(', ')} may be stuck`, 'the lead duck checks on them; Stop helper in its card ends one now')
+  if (stuck.length > 0) warn(`Helper${stuck.length === 1 ? '' : 's'} ${stuck.length === 1 && stuck[0] !== undefined ? helperTag(stuck[0]) : stuck.map(a => a.letter).join(', ')} may be stuck`, 'the lead duck checks on them; Stop helper in its card ends one now')
   else ok('No helper is stuck')
   if (registeredNames.size < NAMES.length) warn(`Only ${registeredNames.size} of ${NAMES.length} helper names registered`, 'restart this lead duck to register the rest')
   else ok(`The mod is loaded, all ${NAMES.length} helper names registered`)
+  if (noCreatures) ok('Theme none: no creature pictures, text only (`/duckherd crew theme ducks` brings them back)')
   if (themes.length > 0) ok(`Themes found: ${themes.map(t => t.id).join(', ')}${activeTheme !== undefined ? ` (drawn: ${activeTheme.id})` : ''}`)
   for (const problem of themeProblems) warn('A theme was left out', clipText(problem, 160))
   const cmux = await cmuxCommand($)
@@ -2615,10 +3463,13 @@ async function doctorReport($: $): Promise<string> {
   else ok('python3 is installed')
   if (!hasGh) warn("gh (GitHub's command line) is missing: helpers use it for PRs and CI", `${install('gh')}, then run \`gh auth login\``)
   else ok('gh is installed')
-  if (await read($, ducksText)) ok('The ducks are drawn as text, as you picked: `/crew pictures` for pictures')
+  if (await read($, ducksText)) ok('The ducks are drawn as text, as you picked: `/duckherd crew pictures` for pictures')
   else if (duckSurface === undefined) ok('The ducks are drawn when the panel opens: `/duckherd panel` to see them')
   else if (!duckSurface.image || picturesFail) warn("This terminal doesn't show pictures, so the ducks are drawn as text", 'pictures need a terminal like kitty or Ghostty; if the text ducks look like boxes, use a font with octant characters (Ghostty, WezTerm and kitty have them)')
   else ok('The ducks are drawn as pictures')
+  // Claude Code's security plugin (seated by an organization's managed settings) sends some events past every user hook,
+  // Duckherd's included. That is its design, so Duckherd works around it and says so; nothing here to fix.
+  if (leadFellBack && !leadComposed) ok("Claude Code's security plugin is handling the prompt hooks (prompt.compose, prompt.attachment), as set by your organization. Duckherd's fallback is in use: the lead duck's rules go with your prompt instead of the system prompt, and helper names stay out of the agent list through agent.offer. Nothing to fix")
   const problems = lines.filter(l => l.startsWith('⚠')).length
 
   return [`**Duckherd doctor**: ${problems === 0 ? 'all good' : `${problems} thing${problems === 1 ? '' : 's'} to look at`}`, '', ...lines].join('\n')
@@ -2667,6 +3518,10 @@ function stuckOf(a: AgentView, at: number): { why: string; ms: number } | undefi
 
   return ms >= STUCK_QUIET_MS ? { why: `it has done nothing for ${shortTime(ms)}`, ms } : undefined
 }
+
+// When the person was last told a helper needs their OK, so the two ways of hearing it say it once.
+const askAlerts = new Map<string, number>()
+const ASK_ALERT_MS = 10000
 
 // Stops a running helper where Claude Code lets the mod do it without asking the person; false when it didn't.
 async function stopHelperNow($: $, a: AgentView): Promise<boolean> {
@@ -2771,6 +3626,7 @@ async function resume($: $) {
   const r = resumable
   if (r === undefined) return
   resumable = undefined
+  planMemory = emptyMemory()
   await update($, task, () => r.task)
   await update($, plan, () => r.steps)
   // Each step's note rides along, so the new lead duck needn't reread code to find it again.
@@ -2789,59 +3645,245 @@ async function resume($: $) {
 
 // The plan, as the plan tool sets it or the mod moves it on: the lead duck's creature cheers once when every step is
 // done, and the plan is kept for a new lead duck to pick up.
-async function setPlan($: $, steps: PlanStep[]) {
+// What the panel remembers of the plan between plan calls (plans.ts): the one before this, which steps were just
+// added, how much of the bar each done step has. `prevTask` is the task the plan had before this call, when the call
+// renamed it.
+let planMemory: PlanMemory = emptyMemory()
+async function setPlan($: $, steps: PlanStep[], prevTask?: string | null) {
   const was = await read($, plan)
   const wasDone = was.length > 0 && was.every(p => p.state === 'done')
   const isDone = steps.length > 0 && steps.every(p => p.state === 'done')
   planDoneAt = isDone ? (wasDone ? planDoneAt : await $.clock.now()) : undefined
+  planMemory = advanceMemory(planMemory, was, steps, prevTask === undefined ? await read($, task) : prevTask, await $.clock.now())
   await update($, plan, () => steps)
   void keepResumable($, await read($, task), steps)
+}
+// The plan cleared for a new task: the old one folds to "earlier" in the panel.
+async function clearPlan($: $, prevTask: string | null) {
+  planMemory = foldMemory(planMemory, await read($, plan), prevTask, await $.clock.now())
+  planDoneAt = undefined
+  planHadFailure = false
+  await update($, plan, () => [])
 }
 
 // Helper steps moved on by the mod, so the lead duck needn't call the plan tool for each: the helper step a helper
 // starts on (the open one sharing most words with its job, else the first not started) goes to doing, and to done
 // once every helper on it has reported. A failed helper leaves its step to the lead duck.
-const stepOfHelper = new Map<string, string>()
-const wordsOf = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2)
+// A step is told apart by its text, which is also what the panel shows.
+const stepKey = (p: PlanStep) => `text:${p.text}`
+// `index`: where the step stood in the plan when the helper took it, so two steps with the same text (and no ids) run by two
+// helpers at once are each finished by their own helper. `weak`: taken with no word of the job in its text (only because it
+// was the next one open), so a step the lead duck marks doing itself can take the helper over.
+type StepLink = { text: string; key: string; index?: number; weak?: boolean }
+const stepOfHelper = new Map<string, StepLink>()
+// The same, kept after the helper reports, so the panel can hold a finished helper under its step for a few seconds.
+const stepOfHelperEver = new Map<string, string>()
 
-async function stepStarted($: $, id: string, job: string) {
+// One at a time: helpers started together each match the plan as the one before left it.
+let stepChain: Promise<unknown> = Promise.resolve()
+function stepStarted($: $, id: string, job: string): Promise<unknown> {
+  return (stepChain = stepChain.then(() => stepStartedNow($, id, job)).catch(() => undefined))
+}
+async function stepStartedNow($: $, id: string, job: string) {
   const steps = await read($, plan)
-  const open = steps.filter(p => p.state !== 'done' && /^\s*helper\b/i.test(p.who))
-  const words = new Set(wordsOf(job))
-  const score = (p: PlanStep) => wordsOf(p.text).filter(w => words.has(w)).length
-  const best = open.reduce<PlanStep | undefined>((b, p) => (score(p) > (b === undefined ? 0 : score(b)) ? p : b), undefined) ?? open.find(p => p.state === 'todo')
-  if (best === undefined) return
-  stepOfHelper.set(id, best.text)
+  // A doing step no helper is on is the lead duck's mark for the helper it is starting: this one takes it.
+  const held = heldSteps(steps)
+  const best = matchStep(steps, job, (p, i) => p.state === 'doing' && held.has(i))
+  if (best === undefined) {
+    // No step left for it: a helper at work on the very same job shares its step, which then waits for both.
+    const twin = (await read($, agents)).find(a => a.id !== id && a.kind === 'helper' && a.parent === undefined && a.description === job && isLinkLive(a.id) && stepOfHelper.has(a.id))
+    const link = twin === undefined ? undefined : stepOfHelper.get(twin.id)
+    if (link !== undefined) {
+      stepOfHelper.set(id, { ...link })
+      stepOfHelperEver.set(id, link.text)
+    }
+    return
+  }
+  stepOfHelper.set(id, { text: best.text, key: stepKey(best), index: steps.indexOf(best), ...(sharedWords(best.text, job) === 0 ? { weak: true } : {}) })
+  stepOfHelperEver.set(id, best.text)
   if (best.state !== 'doing') await setPlan($, steps.map(p => (p === best ? { ...p, state: 'doing' as const } : p)))
 }
 
-async function stepReported($: $, id: string, isOk: boolean) {
-  const text = stepOfHelper.get(id)
-  stepOfHelper.delete(id)
-  if (text === undefined || !isOk || [...stepOfHelper.entries()].some(([other, t]) => t === text && runningHelpers.has(other))) return
-  const steps = await read($, plan)
-  if (steps.some(p => p.text === text && p.state !== 'done')) await setPlan($, steps.map(p => (p.text === text ? { ...p, state: 'done' as const } : p)))
+// A helper whose step link counts: at work, or its end being settled now (its step moves on with that).
+const isLinkLive = (id: string) => runningHelpers.has(id) || finishing.has(id) || ending.has(id) || turnEnding.has(id)
+const isHelperStep = (p: PlanStep) => /^\s*helper\b/i.test(p.who)
+
+// Where a helper's step stands in the plan now: its own place while that still holds its text (helpers on one job share
+// one), else the first step with its text no other helper holds (one not done first).
+function placeOf(steps: readonly PlanStep[], link: StepLink, held: ReadonlyMap<number, string>): number | undefined {
+  const at = link.index === undefined ? undefined : steps[link.index]
+  if (link.index !== undefined && at !== undefined && stepKey(at) === link.key) return link.index
+  const free = steps.map((p, i) => i).filter(i => stepKey(steps[i] as PlanStep) === link.key && !held.has(i))
+
+  return free.find(i => steps[i]?.state !== 'done') ?? free[0]
 }
 
-// The next task, once this one's plan is done.
+// The plan's steps each live helper's link holds now: place -> helper.
+function heldSteps(steps: readonly PlanStep[]): Map<number, string> {
+  const held = new Map<number, string>()
+  for (const [id, link] of stepOfHelper) {
+    if (!isLinkLive(id)) continue
+    const i = placeOf(steps, link, held)
+    if (i !== undefined) held.set(i, id)
+  }
+
+  return held
+}
+
+// Each helper at work tied to the step it runs, after the plan changed (the lead duck's plan call: `prev` the plan before,
+// `folded` when that plan went to "earlier" as a wholly new one took its place) or at a sweep or start-up: links follow their
+// step to its place now; a step reworded in place keeps its helper; a helper with no step (none matched at its start, or the
+// lead duck's plan call dropped or reworded its text), or one on a step taken only as the next open one that the lead duck
+// set back to todo, takes a doing step no helper is on, the one sharing most words with its job. A helper whose step went
+// with a folded plan stays with it. Returns the helper steps left doing with no helper on them.
+async function relinkNow($: $, prev?: readonly PlanStep[], folded = false): Promise<number[]> {
+  const steps = await read($, plan)
+  const live = (await read($, agents)).filter(a => a.kind === 'helper' && a.parent === undefined && a.status === 'running' && runningHelpers.has(a.id) && !finishing.has(a.id) && !ending.has(a.id))
+  const held = new Map<number, string>()
+  const placeOfHelper = new Map<string, number>()
+  for (const [id, link] of stepOfHelper) {
+    if (!isLinkLive(id)) continue
+    const i = placeOf(steps, link, held)
+    if (i === undefined) continue
+    held.set(i, id)
+    placeOfHelper.set(id, i)
+    if (i !== link.index) stepOfHelper.set(id, { ...link, index: i })
+  }
+  const link = (id: string, i: number, weak: boolean) => {
+    const p = steps[i] as PlanStep
+    held.set(i, id)
+    placeOfHelper.set(id, i)
+    stepOfHelper.set(id, { text: p.text, key: stepKey(p), index: i, ...(weak ? { weak: true } : {}) })
+    stepOfHelperEver.set(id, p.text)
+  }
+  const loose: string[] = []
+  const movable: string[] = []
+  for (const a of live) {
+    const own = stepOfHelper.get(a.id)
+    const at = placeOfHelper.get(a.id)
+    if (at === undefined) {
+      // Its step reworded where it stood: a new text in its place sharing words with the old, open and no other helper's.
+      const there = own?.index === undefined ? undefined : steps[own.index]
+      const isReworded = prev !== undefined && !folded && own?.index !== undefined && there !== undefined && isHelperStep(there) && there.state !== 'done' && !held.has(own.index) && !prev.some(q => q.text === there.text) && sharedWords(there.text, own.text) > 0
+      if (isReworded && own?.index !== undefined) link(a.id, own.index, own.weak === true)
+      else if (own === undefined || (prev !== undefined && !folded)) loose.push(a.id)
+    } else if (own?.weak === true && steps[at]?.state === 'todo') {
+      movable.push(a.id)
+    }
+  }
+  const orphans = () => steps.map((p, i) => i).filter(i => isHelperStep(steps[i] as PlanStep) && steps[i]?.state === 'doing' && !held.has(i))
+  for (const id of [...loose, ...movable]) {
+    const free = orphans()
+    if (free.length === 0) break
+    const job = live.find(a => a.id === id)?.description ?? ''
+    const best = free.reduce((b, i) => (sharedWords(steps[i]?.text ?? '', job) > sharedWords(steps[b]?.text ?? '', job) ? i : b))
+    const was = placeOfHelper.get(id)
+    if (was !== undefined) held.delete(was)
+    link(id, best, sharedWords(steps[best]?.text ?? '', job) === 0)
+  }
+
+  return orphans()
+}
+function relinkSteps($: $, prev?: readonly PlanStep[]): Promise<unknown> {
+  return (stepChain = stepChain.then(() => relinkNow($, prev)).catch(() => undefined))
+}
+
+// A helper step left doing with no helper on it, found so on two sweeps some seconds apart, goes back to todo, and the lead
+// duck hears so once. Not counted while a helper is starting (its step is about to be taken) or the lead duck is writing
+// (an Agent call may be on its way); a plan call of the lead duck's counts afresh. The lead duck's and the person's own
+// steps are theirs and left as they are.
+const orphanSeen = new Map<string, { count: number; first: number }>()
+function sweepPlan($: $): Promise<unknown> {
+  return (stepChain = stepChain.then(() => sweepPlanNow($)).catch(() => undefined))
+}
+async function sweepPlanNow($: $) {
+  const free = await relinkNow($)
+  const steps = await read($, plan)
+  const keys = new Map(free.map(i => [`${i}:${steps[i]?.text ?? ''}`, i]))
+  for (const k of [...orphanSeen.keys()]) if (!keys.has(k)) orphanSeen.delete(k)
+  if (keys.size === 0 || spawnsInFlight > 0 || startingHelpers.size > 0 || unknownSeen.size > 0 || leadRequesting > 0) return
+  const now = await $.clock.now()
+  const due: number[] = []
+  for (const [k, i] of keys) {
+    const seen = orphanSeen.get(k) ?? { count: 0, first: now }
+    if (seen.count === 0 || now - seen.first >= MISS_GAP_MS) seen.count += 1
+    orphanSeen.set(k, seen)
+    if (seen.count >= 2) due.push(i)
+  }
+  if (due.length === 0) return
+  for (const i of due) orphanSeen.delete(`${i}:${steps[i]?.text ?? ''}`)
+  await setPlan($, steps.map((p, i) => (due.includes(i) ? { ...p, state: 'todo' as const } : p)))
+  const names = due.map(i => `"${clipText(steps[i]?.text ?? '', 60)}"`).join(', ')
+  noteForLead('orphaned', due.length === 1 ? `Plan step ${names} showed doing with no helper on it, so it is back to todo. Start a helper for it, or set its state.` : `Plan steps ${names} showed doing with no helper on them, so they are back to todo. Start helpers for them, or set their state.`)
+}
+
+// What it did to the helper's step: the step, and the state it gave it (none when it left it as it was).
+async function stepReported($: $, id: string, isOk: boolean): Promise<(StepLink & { state?: PlanStep['state'] }) | undefined> {
+  const linked = stepOfHelper.get(id)
+  stepOfHelper.delete(id)
+  if (!isOk) planHadFailure = true
+  if (linked === undefined) return undefined
+  const link = { key: linked.key, text: linked.text, ...(linked.index !== undefined ? { index: linked.index } : {}) }
+  // Another helper on the same step (the same place in the plan, when both know it) still at work: the step waits for it.
+  const isSameStep = (t: StepLink) => t.key === linked.key && (t.index === undefined || linked.index === undefined || t.index === linked.index)
+  if ([...stepOfHelper.entries()].some(([other, t]) => isSameStep(t) && runningHelpers.has(other))) return link
+  const steps = await read($, plan)
+  // Its own step, by its place in the plan while that still holds it; else the first with its text.
+  const at = linked.index === undefined ? undefined : steps[linked.index]
+  const own = at !== undefined && stepKey(at) === linked.key ? at : undefined
+  // Stopped, failed or no report: its step is open again, not left doing with nobody on it.
+  if (!isOk) {
+    const doing = own?.state === 'doing' ? own : steps.find(p => stepKey(p) === linked.key && p.state === 'doing')
+    if (doing === undefined) return link
+    await setPlan($, steps.map(p => (p === doing ? { ...p, state: 'todo' as const } : p)))
+    return { ...link, state: 'todo' }
+  }
+  // One step: its own, else (the plan changed under it) the first still open with its text.
+  const open = own !== undefined && own.state !== 'done' ? own : steps.find(p => stepKey(p) === linked.key && p.state !== 'done')
+  if (open !== undefined) await setPlan($, steps.map(p => (p === open ? { ...p, state: 'done' as const } : p)))
+  // A step of the plan folded to "earlier" is marked there.
+  else planMemory = earlierStepDone(planMemory, linked.text)
+
+  return { ...link, ...(open !== undefined ? { state: 'done' as const } : {}) }
+}
+
+// Whether a helper of this task ended failed or was stopped: its step stays open, and the plan will not finish by itself.
+let planHadFailure = false
+// Whether the task is over as far as lined-up tasks go: the lead duck idle, no helper at work, and a plan that is empty (the
+// answer needed none), done, or left open by a helper that failed or was stopped.
+async function taskOver($: $): Promise<boolean> {
+  if (leadSince !== undefined) return false
+  const steps = await read($, plan)
+  if (steps.length > 0 && steps.every(p => p.state === 'done')) return true
+
+  return (steps.length === 0 || planHadFailure) && runningHelpers.size === 0 && startingHelpers.size === 0
+}
+
+// Whether a task typed now is lined up: the lead duck is in a turn, or a plan is open that nothing has left behind.
+async function leadBusy($: $): Promise<boolean> {
+  return leadSince !== undefined || ((await read($, plan)).some(p => p.state !== 'done') && !planHadFailure)
+}
+
+// The words after /duckherd that are a subcommand, not a task (the ones the command handles itself).
+const SUBCOMMAND = /^(?:on|off|\?|help|panel|doctor|compact|notify(?:\s+\S+)?|crew(?:\s.*)?|keep-warm(?:\s.*)?|helper(?:\s.*)?)$/is
+
+// The next task, once this one is over.
 async function startNext($: $) {
   const lined = await read($, queue)
   const next = lined[0]
   if (next === undefined || leadSince !== undefined) return
   await update($, queue, list => list.slice(1))
+  const wasTask = await read($, task)
   await update($, task, () => next)
-  await update($, plan, () => [])
-  await update($, looks, () => 0)
+  await clearPlan($, wasTask)
+  await freshRequest($)
   void $.prompt.submit({ text: next, asUser: true })
 }
 
-// The usage throttle (rules in throttle.ts): mode on | off | boost, kept in the store. Level 1 (a window is
+// The usage throttle (rules in throttle.ts): mode on | off, the /config setting. Level 1 (a window is
 // tight): helper effort one step lower, the auto effort judge at medium at most. Level 2: also helpers a model tier lighter
-// and two at a time. Boost: off until the windows in force at boost time reset, then back to "on": the weekly reset if
-// weekly was tight, else the 5-hour reset (also when neither was tight: the next 5-hour reset). A 95% warning shows in
-// every mode and never blocks.
+// and two at a time. A 95% warning shows in every mode and never blocks.
 let throttleMode: ThrottleMode = 'on'
-let boostEnds: number | undefined
 let throttleNow: Assessment = assess(undefined, undefined, 0)
 let throttleLevel: 0 | 1 | 2 = 0
 let usageWindows: { five: Window | undefined; week: Window | undefined } = { five: undefined, week: undefined }
@@ -2852,28 +3894,16 @@ let throttleTold = 0
 // The 5-hour reading as it is, whatever the percent, for the dashboard file (null when there is none).
 let usageFive: { fiveHourPct: number; resetsAt: number | null } | undefined
 
-async function saveThrottle($: $) {
-  await $.store.set('throttle', { mode: throttleMode, until: boostEnds ?? null }).catch(() => undefined)
-}
-
 async function loadThrottle($: $) {
-  const saved = (await $.store.get('throttle').catch(() => undefined)) as { mode?: unknown; until?: unknown } | undefined
-  throttleMode = asThrottleMode(saved?.mode)
-  boostEnds = throttleMode === 'boost' && typeof saved?.until === 'number' ? saved.until : undefined
-  if (throttleMode === 'boost' && boostEnds === undefined) throttleMode = 'on'
+  // The mode is the /config setting, on or off.
+  throttleMode = settings.throttle === 'off' ? 'off' : 'on'
   const warned = (await $.store.get('throttleWarned').catch(() => undefined)) as Record<string, number | null> | undefined
   throttleWarned = typeof warned === 'object' && warned !== null ? warned : {}
 }
 
-// The windows' state folded into the level, the boost ended when its time came, and the 95% toast once per reset period.
+// The windows' state folded into the level, and the 95% toast once per reset period.
 async function applyThrottle($: $) {
   const now = await $.clock.now()
-  if (throttleMode === 'boost' && boostOver(boostEnds, now)) {
-    throttleMode = 'on'
-    boostEnds = undefined
-    await saveThrottle($)
-    toast($, 'Usage throttle is back on: the boosted window reset.', 'usage')
-  }
   throttleNow = assess(usageWindows.five, usageWindows.week, now, throttleLimits)
   const level = effectiveLevel(throttleMode, throttleNow)
   const found = warnings(usageWindows.five, usageWindows.week)
@@ -2891,29 +3921,11 @@ async function applyThrottle($: $) {
 }
 
 // The panel's throttle row; undefined when it is plain on and idle.
-function throttleLine(now: number): string | undefined {
+function throttleLine(): string | undefined {
   if (throttleMode === 'off') return 'Throttle off'
-  if (throttleMode === 'boost') return boostEnds === undefined ? 'Throttle boost' : `Throttle boost until ${whenAt(boostEnds, now)}`
   if (throttleLevel === 0) return undefined
 
   return `Throttle L${throttleLevel} · ${throttleNow.why.map(w => w.replace(/ \(.*\)/, '')).join(' · ')}`
-}
-
-// What /throttle says: the mode, both windows, the weekly pace, the level and why.
-function throttleReport(now: number): string {
-  const { five, week } = usageWindows
-  const win = (w: Window | undefined) => (w === undefined ? 'no reading' : `${Math.round(w.pct)}% used${w.resetsAt !== null ? `, resets ${whenAt(w.resetsAt, now)}` : ''}`)
-  const pace = throttleNow.pace
-  const mode = throttleMode === 'boost' ? `boost${boostEnds !== undefined ? ` until ${whenAt(boostEnds, now)}` : ''}` : throttleMode
-  const level = throttleLevel === 0 ? (throttleNow.level > 0 ? `0 (would be ${throttleNow.level} · ${throttleNow.why.join(', ')})` : '0 (no window is tight)') : `${throttleLevel} · ${throttleNow.why.join(', ')}`
-
-  return [
-    `Throttle ${mode}.`,
-    `5-hour: ${win(five)}`,
-    `Weekly: ${win(week)}${pace === undefined ? ' (no reset time: no pace check)' : `; pace ${Math.round(pace.used)}% used vs ${Math.round(pace.elapsed)}% of the week gone`}`,
-    `Level ${level}`,
-    '/throttle on | off | boost',
-  ].join('\n')
 }
 
 async function readUsage($: $) {
@@ -2981,15 +3993,52 @@ const LAUNCHED = /\b(agent launched|launched successfully)\b/i
 let nudgedFor: string | undefined
 const EDIT_FRESH_MS = 1800000
 type EditingEntry = { name: string; at: number; files: { path: string; helper: string; at: number }[] }
-async function shareEditing($: $) {
+// Each lead duck's files under a key of its own (`editing:<session id>`), written only by it: no two sessions rewrite
+// one key, so neither loses the other's files. Written when its files or name change, and every 5 minutes while it
+// has any (so others don't take it for gone); deleted when it has none. Versions before 0.4.11 kept every lead duck's
+// in one 'editing' key: still read (never written) for one version, so a session still open on an older one is seen.
+const EDITING_KEY = 'editing:'
+const EDITING_RESAY_MS = 300000
+let editingSaid: { text: string; at: number } | undefined
+function isEditingEntry(x: unknown): x is EditingEntry {
+  const e = x as EditingEntry | undefined
+  return typeof e === 'object' && e !== null && typeof e.name === 'string' && typeof e.at === 'number' && Array.isArray(e.files)
+}
+async function othersEditing($: $): Promise<Record<string, EditingEntry>> {
+  const old = await $.store.get('editing').catch(() => undefined)
+  const out: Record<string, EditingEntry> = {}
+  if (typeof old === 'object' && old !== null) for (const [id, x] of Object.entries(old)) if (isEditingEntry(x)) out[id] = x
+  for (const key of await $.store.keys().catch(() => [] as string[])) {
+    if (!key.startsWith(EDITING_KEY)) continue
+    const x = await $.store.get(key).catch(() => undefined)
+    if (isEditingEntry(x)) out[key.slice(EDITING_KEY.length)] = x
+  }
+  delete out[ownSessionId]
+
+  return out
+}
+// Calls run one after another: a late call that saw an empty list must not skip the delete while an earlier set is still in flight.
+let sharing: Promise<void> = Promise.resolve()
+function shareEditing($: $): Promise<void> {
+  sharing = sharing.then(() => shareEditingNow($)).catch(() => undefined)
+
+  return sharing
+}
+async function shareEditingNow($: $) {
   if (ownSessionId === '') return
   const now = await $.clock.now()
   for (const [key, e] of editing) if (now - e.at > EDIT_FRESH_MS) editing.delete(key)
-  const all = ((await $.store.get('editing').catch(() => undefined)) ?? {}) as Record<string, EditingEntry>
   const named = await read($, task)
   const mine: EditingEntry = { name: named !== null ? `the lead duck on "${clipText(named, 40)}"` : 'another lead duck', at: now, files: [...editing.values()] }
-  const kept = Object.fromEntries(Object.entries({ ...all, [ownSessionId]: mine }).filter(([, x]) => now - x.at < EDIT_FRESH_MS && x.files.length > 0))
-  await $.store.set('editing', kept).catch(() => undefined)
+  const text = JSON.stringify([mine.name, mine.files.map(f => [f.path, f.helper])])
+  if (mine.files.length === 0) {
+    if (editingSaid !== undefined) await $.store.delete(`${EDITING_KEY}${ownSessionId}`).catch(() => undefined)
+    editingSaid = undefined
+  } else if (editingSaid?.text !== text || now - editingSaid.at >= EDITING_RESAY_MS) {
+    await $.store.set(`${EDITING_KEY}${ownSessionId}`, mine).catch(() => undefined)
+    editingSaid = { text, at: now }
+  }
+  const kept = Object.fromEntries(Object.entries(await othersEditing($)).filter(([, x]) => now - x.at < EDIT_FRESH_MS && x.files.length > 0))
   // Clashes: two of this lead duck's helpers on one file, or one of its and another lead duck's.
   const short = (p: string) => p.replace(`${projectRoot || cwd}/`, '')
   const found: string[] = []
@@ -3011,7 +4060,7 @@ async function shareEditing($: $) {
   for (const c of found) {
     if (toldClashes.has(c)) continue
     toldClashes.add(c)
-    relay($, 'Two helpers are editing the same file, so one may overwrite the other. Who and which file are quoted below. Sort it out yourself, for example by telling one to wait or hold off that file; the person needn\'t be asked. Next time, start helpers that change the same repo in parallel with isolation: "worktree".', { quoted: { clash: c } })
+    relay($, `Two helpers are editing the same file, so one may overwrite the other. Who and which file are quoted below. Sort it out yourself, for example by telling one to wait or hold off that file; the person needn't be asked. Next time, start helpers that change the same repo in parallel with isolation: "worktree".`, { quoted: { clash: c } })
   }
 }
 
@@ -3028,15 +4077,24 @@ let leadNow: string | undefined
 let memoryLevel = 1
 const MEMORY_SHORT_HELPERS = 2
 
-// Each helper's breed and what it wears, from its place in the colour cycle: the six breeds
+// A helper's colour, kept on its card for life. A grown duck (Sonnet, Opus, any model but Haiku) draws its palette,
+// and its hat and plume colour within it, from its name and id (pickHelperColor); a Haiku duckling, and every helper while a
+// theme is drawn, goes by its place n in the old colour cycle.
+function helperColor(n: number, name: string, id: string, model: string | undefined): string {
+  if (activeTheme !== undefined || /haiku/i.test(model ?? '')) return HELPER_COLORS[n % HELPER_COLORS.length] ?? '#4FB6A8'
+
+  return pickHelperColor(name, id)
+}
+
+// Each helper's breed and what it wears, from its place in its colour cycle: the six breeds
 // in turn, every other one in a bow, a beanie, a beret, a cap or a crown; a mallard only ever a bow, so its green head
 // shows.
-// Its name picks its breed; without one it goes by its place in the colour cycle.
-function lookOf(color: string, name = ''): { breed: number; wear?: Wear; theme?: ThemeArt } {
-  const n = Math.max(0, HELPER_COLORS.indexOf(color))
+// Its name picks its breed; without one it goes by its place in the colour cycle. A theme that gives helpers by model
+// picks among the ones for the helper's model (`model`, its id or name) the same way.
+function lookOf(color: string, name = '', model?: string): { breed: number; wear?: Wear; theme?: ThemeArt } {
+  const n = colorSlot(color)
   if (activeTheme !== undefined) {
-    const at = helperOfName(activeTheme, name)
-    const place = at >= 0 ? at : n
+    const place = helperPlace(activeTheme, n, name, model)
 
     return { breed: place % activeTheme.helpers.length, theme: helperArt(activeTheme, place) }
   }
@@ -3054,7 +4112,7 @@ const pictured = new Map<string, { view: DuckView; shown: string }>()
 let picturesFail = false
 // What the panel's surface could draw the last time it drew: pictures (Image), a duck of its own that
 // moves by itself (Client). With neither, or a terminal that says pictures don't show, the ducks are text
-// on their own, said once. `/crew pictures` (picturesPicked, kept) holds them to pictures regardless.
+// on their own, said once. `/duckherd crew pictures` (picturesPicked, kept) holds them to pictures regardless.
 let duckSurface: { image: boolean; client: boolean } | undefined
 let picturesPicked = false
 let textToldOnce = false
@@ -3063,7 +4121,23 @@ let textToldOnce = false
 // is in another app. Only the app: a panel in a split beside the focused pane is still
 // seen. Outside cmux, always.
 // And whether this lead duck's tab is on screen.
-const watching = { at: 0, value: true, shown: true, asking: false }
+const watching: { at: number; value: boolean; shown: boolean; asking: boolean; pending?: Promise<void> | undefined } = { at: 0, value: true, shown: true, asking: false }
+// The checks (3 processes under cmux) run only while something needs the answer: ducks drawn as pictures, work going on
+// (the lead duck's turn, a helper), or the panel's busy drawing; never while Duckherd is off. Set by the panel's second timer.
+let paneBusy = false
+// Whether the panel was up at the panel timer's last beat: `pictured` keeps what was drawn after the panel closes.
+let paneUpLast = false
+// Park mode: set by the panel's second timer while the cache is cold and nothing has happened for a while (see parkedSince in cache.ts); the
+// ducks then show one frozen frame each and their per-beat timer slows to the hidden pace. wake() (a message, a helper start, a panel key) ends it.
+let parkedAt: number | undefined
+let lastActiveAt = 0
+async function wake($: $) {
+  lastActiveAt = await $.clock.now()
+  if (parkedAt === undefined) return
+  parkedAt = undefined
+  $.ui.invalidate('ui.render')
+}
+const watchNeeded = () => (pictured.size > 0 && paneUpLast) || isWorking() || paneBusy
 // Welcome back: while the person is away from cmux, what the notes said, counted; back after
 // two minutes or more, one line says it, until it's closed or ten minutes pass.
 const away: { since?: number | undefined; counts: Record<Sound, number> } = { counts: { quack: 0, honk: 0, chirp: 0, snore: 0 } }
@@ -3074,7 +4148,7 @@ async function isWatched($: $): Promise<boolean> {
   const now = await $.clock.now()
   if (now - watching.at > 5000 && !watching.asking) {
     watching.asking = true
-    void Promise.all([isCmuxInFront($), isTabShown($, cmux)]).then(([value, shown]) => {
+    watching.pending = Promise.all([isCmuxInFront($), isTabShown($, cmux)]).then(([value, shown]) => {
       watching.shown = shown
       if (watching.value && !value) {
         away.since = now
@@ -3098,27 +4172,47 @@ async function isWatched($: $): Promise<boolean> {
       watching.asking = false
     })
   }
+  // The checks had stopped for a while (nothing needed them): the first look after that waits for the answer, so the
+  // ducks and the panel don't start from a stale one.
+  if (now - watching.at > 15000 && watching.pending !== undefined) await watching.pending.catch(() => undefined)
 
   return watching.value && watching.shown
 }
 
 // A timer at its pace while the panel can be seen (cmux in front, this tab on screen), else every 5 s.
-// The watch is re-read every 5 s, so it picks up again
-// within that when the person comes back.
+// The watch is re-read every 5 s, so it picks up again within that when the person comes back. The watch is asked only
+// while `watchNeeded` (see above), and never while Duckherd is off. The timer is kept (keepTimer): a second start-up
+// (a /clear) or `register()` cancels it, so loops never pile up.
 const HIDDEN_PACE_MS = 5000
 
-function pacedEvery($: $, ms: number, fn: () => Promise<void> | void) {
+function pacedEvery($: $, ms: number, fn: () => Promise<void> | void, isParked?: () => boolean) {
+  let stopped = false
+  let next: { cancel: () => void } | undefined
   const go = async () => {
+    if (stopped) return
+    let isSeen = true
     try {
-      if (!(await switchedOff($))) await fn()
+      const off = await switchedOff($)
+      if (!off) {
+        // Asked before the beat's work, which reads the answer (waited for when the checks had stopped for a while).
+        if (watchNeeded()) await isWatched($)
+        await fn()
+        // The beat's work may have started the need.
+        if (watchNeeded()) isSeen = await isWatched($)
+      }
     } catch {
       // The next beat tries again.
     }
-    // Asked here, not only by the redraw tick, which returns early when nothing is busy. It asks cmux at most every 5 s.
-    const isSeen = await isWatched($).catch(() => true)
-    void $.clock.after(isSeen ? ms : Math.max(ms, HIDDEN_PACE_MS), () => void go())
+    if (stopped) return
+    next = $.clock.after(isSeen && isParked?.() !== true ? ms : Math.max(ms, HIDDEN_PACE_MS), () => void go()) as unknown as { cancel: () => void }
   }
-  void $.clock.after(ms, () => void go())
+  next = $.clock.after(ms, () => void go()) as unknown as { cancel: () => void }
+  keepTimer({
+    cancel: () => {
+      stopped = true
+      next?.cancel()
+    },
+  })
 }
 
 // Whether this lead duck's tab is on screen: its window shown, its workspace the one selected there, and
@@ -3308,27 +4402,52 @@ async function openSession($: $, p: Peer) {
   toast($, `${p.name} is open somewhere else; I couldn't find its tab`)
 }
 
-// The learning log opens beside the session in cmux's formatted viewer, which follows the file as
-// lessons are added; outside cmux, in the system's app for Markdown (open on macOS, xdg-open on
-// Linux). Where neither works, its path is copied instead.
-async function openLog($: $) {
-  const path = logPath()
-  const cmux = await cmuxCommand($)
-  if (cmux !== undefined) {
-    const ran = await $.process.run([cmux, 'markdown', 'open', path, '--focus', 'true'], { timeoutMs: 15000 }).catch(() => undefined)
-    if (ran?.exitCode === 0) return
+// w on a helper: Claude Code's main view switches to its transcript (back through main in Claude Code's own list under the prompt; Esc there stops the helper), as that list does.
+// 'report' says the helper can't be viewed any more (it ended, or its transcript isn't in this session) and the panel should open
+// its report instead. Only an older Claude Code, with no $.ui.view, gets the python3 view in a tab of its own.
+// The helper whose transcript this key opened and that is still shown; w again goes back to the main view (Esc there would stop the helper).
+let viewingHelper: string | undefined
+async function watchHelper($: $, a: AgentView): Promise<'viewed' | 'report' | undefined> {
+  if (viewingHelper !== undefined) {
+    // Called straight from the key press, before any await, like the opening call.
+    viewingHelper = undefined
+    try {
+      await $.ui.view({})
+    } catch (err) {
+      toast($, `Couldn't go back to the main view: ${clipText(message(err), 100)}`)
+    }
+    return undefined
   }
-  const os = await platformOf($)
-  const opener = os === 'darwin' ? 'open' : os === 'linux' ? 'xdg-open' : undefined
-  const ran = opener === undefined ? undefined : await $.process.run([opener, path], { timeoutMs: 15000 }).catch(() => undefined)
-  if (ran?.exitCode === 0) return
-  await $.ui.copy({ text: path }).catch(() => undefined)
-  toast($, `Couldn't open the log (no lessons yet, or no app for it). Its path is copied: ${logShown()}`)
+  const fallback = () => (a.report !== undefined && a.report !== '' ? ('report' as const) : undefined)
+  // One that ended shows its report; with none, the tab view.
+  if (a.status !== 'running') return fallback() ?? void (await watchHelperInTab($, a))
+  // $.ui.view is called first thing, before any await: Claude Code takes it as the person's own only straight from their key press.
+  // It is called, never read: a Claude Code without it throws on the call, and the old tab view takes over.
+  let done: { deny?: string | undefined } | undefined
+  try {
+    done = await $.ui.view({ agentId: a.id })
+    if (done === undefined) return void (await watchHelperInTab($, a))
+  } catch (err) {
+    if (err instanceof TypeError) return void (await watchHelperInTab($, a))
+    done = { deny: message(err) }
+  }
+  if (done.deny === undefined) {
+    viewingHelper = a.id
+    toast($, `viewing ${a.letter} · w to go back · esc stops it`)
+    return 'viewed'
+  }
+  // Not one Claude Code lists (its transcript isn't in this session): the report, or the tab view.
+  const listed = (await $.agent.list().catch(() => [])).find(x => x.id === a.id)
+  if (listed === undefined) return fallback() ?? void (await watchHelperInTab($, a))
+
+  return fallback() ?? toastNo($, `Couldn't switch to helper ${a.letter}: ${clipText(done.deny, 100)}`)
+}
+function toastNo($: $, text: string): undefined {
+  toast($, text)
 }
 
-// A helper's work, live and full width, in a new tab; the lead duck stays in its own. (A mod can't
-// switch this session's main view to a helper, as Claude Code's own list under the prompt does.)
-async function watchHelper($: $, a: AgentView) {
+// The old live view for Claude Code without $.ui.view: a helper's work, live and full width, in a new tab.
+async function watchHelperInTab($: $, a: AgentView) {
   const dir = `${home}/.claude/duckherd`
   const script = `${dir}/watch-helper.py`
   if ((ownSessionId !== '' && !SAFE_ID.test(ownSessionId)) || !SAFE_ID.test(a.id)) {
@@ -3393,43 +4512,114 @@ let compactHiddenFor: string | undefined
 let compacted: { task: string; from: number; to?: number } | undefined
 let compactRatio: number | undefined
 let isCompacting = false
+// Set while a compaction the person asked for with /duckherd compact or the panel's button runs: only then does Haiku write the summary.
+let haikuCompactAsked = false
+let haikuWrote = false
 
+// Compacts the lead duck's chat, with Haiku writing the summary where Claude Code lets this plugin's own session.compact hook
+// in. Claude Code runs a compaction the plugin starts itself with $.session.compact through every hook but the plugin's own
+// (it counts that as re-entry), so Haiku would never be asked; the /compact command, run with $.command.run, reaches the hook
+// like the person's typed one. Some setups still send the compaction past user hooks (an admin's security plugin): then Claude
+// Code's own model writes it, and the person is told so, not told Haiku did.
 async function compactLead($: $, named: string) {
   if (isCompacting) return
   isCompacting = true
+  haikuCompactAsked = true
+  haikuWrote = false
   $.ui.invalidate('ui.render')
-  const from = contextTokens
   try {
-    const done = await $.session.compact({})
-    if (done.skip !== undefined) toast($, `Didn't compact: ${clipText(done.skip, 90)}`)
+    const from = (await $.session.usage().catch(() => undefined))?.context.tokens ?? contextTokens
+    const ran = await $.command.run({ command: 'compact' })
+    const after = (await $.session.usage().catch(() => undefined))?.context.tokens
+    const said = (ran.text ?? '').replace(/\s+/g, ' ').trim()
+    if (/not enough messages|nothing to compact/i.test(said)) toast($, 'Nothing to compact yet: the chat is still short.')
     else {
-      compacted = { task: named, from: done.tokensBefore ?? from, ...(done.tokensAfter !== undefined ? { to: done.tokensAfter } : {}) }
-      if (done.tokensAfter !== undefined && compacted.from > 0) compactRatio = done.tokensAfter / compacted.from
-      contextTokens = done.tokensAfter ?? 0
+      if (after !== undefined) {
+        compacted = { task: named, from, to: after }
+        if (from > 0 && after < from) compactRatio = after / from
+        contextTokens = after
+      }
+      const size = after !== undefined && from > 0 ? ` (${from} to ${after} tokens)` : ''
+      toast($, haikuWrote ? `Compacted${size}: Haiku wrote the summary.` : `Compacted${size}, but Haiku did not write the summary: Claude Code ran the compaction without Duckherd's hook, so its own model did.`)
     }
   } catch (err) {
     toast($, `Couldn't compact now (${clipText(message(err), 80)}); try again when the lead duck is idle`)
   }
+  haikuCompactAsked = false
   isCompacting = false
   $.ui.invalidate('ui.render')
+}
+
+async function setKeepWarm($: $, said: string): Promise<string> {
+  const why = `pings go ${warmWhen(keepWarmMode)}, about ${warmLeadText(cacheTtl)} before the cache goes cold (TTL ${cacheTtl}), and stop after 3 hours without you typing`
+  if (said === '') return keepWarmMode === 'off' ? 'Keep-warm is off. /duckherd keep-warm on|off' : `Keep-warm is ${keepWarmMode}${keepWarmPaused ? ' (stopped: 3 hours without typing)' : ''}: ${why}.`
+  const mode = asKeepWarmMode(said, null)
+  if (mode === null) return 'Type /duckherd keep-warm on or /duckherd keep-warm off.'
+  keepWarmMode = mode
+  keepWarmPaused = false
+  await $.store.set(`${WARM_KEY}${ownSessionId}`, { mode, at: await $.clock.now() }).catch(() => undefined)
+  if (mode !== 'off') {
+    // Setting it counts as typing: the 3 hours start now.
+    lastTypedAt = await $.clock.now()
+    warmPings = 0
+    await refreshTtl($)
+  }
+  $.ui.invalidate('ui.render')
+
+  return mode === 'off' ? `Keep-warm off (${warmPings} ping${warmPings === 1 ? '' : 's'} sent).` : `Keep-warm ${mode}: pings go ${warmWhen(mode)}, about ${warmLeadText(cacheTtl)} before the cache goes cold (TTL ${cacheTtl}), and stop after 3 hours without you typing.`
+}
+
+// `/duckherd helper <name> <message>` or `/duckherd helper <name> stop`; bare lists the helpers and their model.
+async function helperCommand($: $, said: string): Promise<string> {
+  const all = await read($, agents)
+  if (said === '') {
+    const running = all.filter(a => a.status === 'running').map(a => helperTag(a))
+    return `Helpers run on ${helperLabel(await read($, helperModel))}. ${running.length === 0 ? 'None running.' : `Running: ${running.join(', ')}.`} /duckherd helper <name> <message> or /duckherd helper <name> stop.`
+  }
+  const letter = all.map(a => a.letter).filter(name => said.toLowerCase() === name.toLowerCase() || (said.toLowerCase().startsWith(name.toLowerCase()) && /\s/.test(said.charAt(name.length)))).sort((x, y) => y.length - x.length)[0] ?? ''
+  const text = said.slice(letter.length).trim()
+  const known = all.filter(a => a.letter.toLowerCase() === letter.toLowerCase())
+  const helper = known.find(a => a.status === 'running') ?? known[known.length - 1]
+  if (letter === '' || helper === undefined || text === '') return "Type /duckherd helper, the helper's name and your message, like /duckherd helper Pip check the tests too. Or /duckherd helper Pip stop."
+  if (text.toLowerCase() === 'stop') {
+    if (helper.status !== 'running') return `Helper ${helper.letter} isn't running.`
+    if (await stopHelperNow($, helper)) {
+      lastTurns.set(helper.id, { answer: 'Stopped by you.', failed: true })
+      briefEnded(helper.id)
+      relay($, `The person stopped helper ${helper.letter} (its job is quoted below). Decide whether to try it another way, or wait for their word. ${RETRY_HINT}`, { asPerson: true, quoted: { job: helper.description } })
+      return `Stopped helper ${helperTag(helper)}.`
+    }
+    relay($, `Stop helper ${helper.letter} now with TaskStop (task_id: "${helper.id}"); the person asked. Its job is quoted below.`, { asPerson: true, quoted: { job: helper.description } })
+
+    return `Asking the lead duck to stop helper ${helperTag(helper)}.`
+  }
+  // Finished: the lead duck takes it instead, so the person needn't type it again.
+  if (helper.status !== 'running') {
+    relay($, `For helper ${helper.letter}, which has finished (its job is quoted below): ${text}`, { asPerson: true, quoted: { job: helper.description } })
+
+    return `Helper ${helperTag(helper)} has finished, so the lead duck has your message instead.`
+  }
+
+  return (await tellHelper($, helper, text, true)) ? `Sent to helper ${helperTag(helper)}.` : `The lead duck is passing that to helper ${helperTag(helper)}.`
 }
 
 // ---------------------------------------------------------------- the prompt cache
 
 // The main session's cache lasts the TTL after its last model call. A message sent after that re-writes the
 // whole context; the first such send is held once with the cost (Enter again sends), and keep-warm can
-// ping the session just before it would go cold: /keep-warm on, off, or auto (the default: only while a
-// plan is unfinished and the context is big). Module variables reset on a reload; the turn time and the
+// ping the session just before it would go cold: /duckherd keep-warm on or off (off by default in every session; the
+// choice is kept per session, so nothing comes back on by itself). Module variables reset on a reload; the turn time and the
 // mode live in $.store, the times under keys of this session's own, pruned after a day.
 let cacheLastTurnAt: number | undefined
 let cacheTtl: Ttl = '1h'
 let cacheHeld: Held | undefined
-let keepWarmMode: KeepWarmMode = 'auto'
+let keepWarmMode: KeepWarmMode = 'off'
 // Stopped after 3 hours without typing; typing again starts it.
 let keepWarmPaused = false
 let warmPings = 0
 let warmPingedFor: number | undefined
 let lastTypedAt = 0
+const WARM_KEY = 'keepWarm:'
 const CACHE_KEY = /^cache(Typed|Last):/
 const CACHE_KEY_DAYS_MS = 24 * 3600000
 const TASKS_KEPT_MS = 14 * 24 * 3600000
@@ -3458,8 +4648,24 @@ async function pruneCacheKeys($: $, now: number) {
       if (now - last > TASKS_KEPT_MS) await $.store.delete(key).catch(() => undefined)
       continue
     }
-    // Other sessions' /duckherd on|off choice, two weeks after it was made.
+    // The wide-mode choices of an earlier version: gone.
+    if (key.startsWith('wideOn:')) {
+      await $.store.delete(key).catch(() => undefined)
+      continue
+    }
+    // Other sessions' /duckherd on|off choices, two weeks after they were made.
     if (key.startsWith(LEAD_KEY)) {
+      const saved = await $.store.get(key).catch(() => undefined)
+      if (now - (Number((saved as { at?: unknown } | undefined)?.at) || 0) > TASKS_KEPT_MS) await $.store.delete(key).catch(() => undefined)
+      continue
+    }
+    // Other lead ducks' files being edited, once stale (one that ended without clearing them).
+    if (key.startsWith(EDITING_KEY)) {
+      const saved = await $.store.get(key).catch(() => undefined)
+      if (now - (Number((saved as { at?: unknown } | undefined)?.at) || 0) > EDIT_FRESH_MS) await $.store.delete(key).catch(() => undefined)
+      continue
+    }
+    if (key.startsWith(WARM_KEY) || key.startsWith(MODEL_KEY)) {
       const saved = await $.store.get(key).catch(() => undefined)
       if (now - (Number((saved as { at?: unknown } | undefined)?.at) || 0) > TASKS_KEPT_MS) await $.store.delete(key).catch(() => undefined)
       continue
@@ -3497,11 +4703,103 @@ async function keepWarmTick($: $) {
   void $.prompt.submit({ text: WARM_PING_TEXT, asUser: true }).catch(() => undefined)
 }
 
+// ---------------------------------------------------------------- keep awake
+
+// The panel's `a`: while on and the lead duck or a helper works, the machine is kept from sleeping, by a child that
+// lives only as long as the work does. macOS: `caffeinate -i -w <claude pid>` (the system stays awake, the display may
+// sleep; -w ends it with Claude). Linux: `systemd-inhibit --what=idle:sleep` around `tail --pid=<claude pid> -f
+// /dev/null` (one process that ends with Claude, as -w does). Elsewhere there is no toggle. The child's life is the
+// `for await` loop over $.process.spawn: stopping it is `return()` on the stream, and the module unloading ends it
+// too, so with -w it can't outlive Claude however Claude ends.
+let keepAwakeOn = false
+let awake: { stream: ReturnType<$['process']['spawn']> } | undefined
+// The child ended on its own or could not start: not tried again until the person toggles.
+let awakeBroken = false
+let awakeEnded = false
+let awakeSyncing = false
+let awakeAgain = false
+
+const isWorking = () => leadSince !== undefined || runningHelpers.size > 0
+
+function awakeArgv(os: Platform, pid: number | undefined): string[] | undefined {
+  if (os === 'darwin') return pid !== undefined ? ['caffeinate', '-i', '-w', String(pid)] : ['caffeinate', '-i']
+  if (os === 'linux') {
+    return ['systemd-inhibit', '--what=idle:sleep', '--who=Duckherd', '--why=Claude is working', '--mode=block', 'tail', ...(pid !== undefined ? [`--pid=${pid}`] : []), '-f', '/dev/null']
+  }
+
+  return undefined
+}
+
+// Claude's own process id, from the sessions listing the panel already reads.
+async function awakePid($: $): Promise<number | undefined> {
+  if (ownPid === undefined) {
+    const listed = await listSessions($).catch(() => undefined)
+    if (listed?.exitCode === 0) noteOwnPid(listed.stdout)
+  }
+
+  return ownPid
+}
+
+function stopAwake() {
+  const held = awake
+  awake = undefined
+  if (held !== undefined) void held.stream.return(undefined as never).catch(() => undefined)
+}
+
+async function keepAwakeStep($: $) {
+  const wanted = keepAwakeOn && !awakeEnded && isWorking() && !(await switchedOff($))
+  if (!wanted) return stopAwake()
+  if (awake !== undefined || awakeBroken) return
+  const os = await platformOf($)
+  const argv = awakeArgv(os, await awakePid($))
+  if (argv === undefined || !isWorking() || !keepAwakeOn || awake !== undefined) return
+  const held = { stream: $.process.spawn({ argv }) }
+  awake = held
+  void (async () => {
+    try {
+      for await (const _ of held.stream) void _
+    } catch {
+      // It could not start, or broke: the same as ending on its own.
+    }
+    if (awake !== held) return
+    awake = undefined
+    awakeBroken = true
+    toast($, `Keep awake stopped: ${argv[0]} ended. Press a to try again.`)
+    $.ui.invalidate('ui.render')
+  })()
+}
+
+// Brings the child in line with the toggle and the work: started when on and busy, stopped when off or idle. Called
+// at every change (a turn starting or ending, a helper starting or finishing, the key) and every few seconds besides.
+async function keepAwakeSync($: $) {
+  if (awakeSyncing) {
+    awakeAgain = true
+    return
+  }
+  awakeSyncing = true
+  try {
+    do {
+      awakeAgain = false
+      await keepAwakeStep($).catch(() => undefined)
+    } while (awakeAgain)
+  } finally {
+    awakeSyncing = false
+  }
+}
+
+async function toggleKeepAwake($: $) {
+  keepAwakeOn = !keepAwakeOn
+  awakeBroken = false
+  if (!keepAwakeOn) stopAwake()
+  $.ui.invalidate('ui.render')
+  await keepAwakeSync($)
+}
+
 // ---------------------------------------------------------------- the main chat's effort, and Haiku's summaries
 
-// /chat-effort: auto judges each prompt with one Haiku call (nothing is added to the chat), off leaves effort alone, a
+// chat effort: auto judges each prompt with one Haiku call (nothing is added to the chat), off leaves effort alone, a
 // level pins it. The pick is applied to the main session's requests only (turn.step), never a helper's.
-let chatEffort: ChatEffort = 'auto'
+let chatEffort: ChatEffort = 'off'
 // What the judge (or the prompt's own words) last chose, and the app's effort setting last seen on a main request:
 // the setting changing under us means the person used /effort, which pins it.
 let effortPick: { effort: Effort; why: string } | undefined
@@ -3518,9 +4816,9 @@ let handoffNoteHidden = false
 
 // The panel's line: "Effort high · subtle bug", or what holds it back.
 function effortLine(): string {
-  if (chatEffort === 'off') return "Effort · the app's own (/chat-effort auto to judge)"
+  if (chatEffort === 'off') return "Effort · the app's own (set chatEffort to auto in /config to judge)"
   if (isJudging) return 'Effort · judging…'
-  if (chatEffort !== 'auto') return `Effort ${chatEffort} · ${effortByYou ? 'you set it (/chat-effort auto)' : 'pinned'}`
+  if (chatEffort !== 'auto') return `Effort ${chatEffort} · ${effortByYou ? 'you set it; chatEffort in /config hands it back' : 'pinned'}`
   if (effortPick === undefined) return 'Effort · auto'
 
   return `Effort ${effortPick.effort}${effortPick.why ? ` · ${effortPick.why}` : ''}`
@@ -3555,11 +4853,14 @@ async function judgeEffort($: $, text: string, previous: string): Promise<{ effo
 // Nothing when the conversation can't be read, so it is never sent twice.
 async function leadFallback($: $): Promise<string | undefined> {
   if (leadComposed) return undefined
-  const section = leadSection(await read($, helperModel), quickLooks)
+  const section = leadSection(await read($, helperModel), quickLooks, leadEditLines)
   const kept = await $.session.messages({ as: 'api' }).catch(() => undefined)
   if (kept === undefined || leadComposed) return undefined
 
-  return JSON.stringify(kept).includes(JSON.stringify(section).slice(1, -1)) ? undefined : section
+  if (JSON.stringify(kept).includes(JSON.stringify(section).slice(1, -1))) return undefined
+  leadFellBack = true
+
+  return section
 }
 
 async function chooseEffort($: $, e: { text: string; origin: { kind: string } }) {
@@ -3751,7 +5052,9 @@ async function updateNow($: $) {
 // ---------------------------------------------------------------- the lead duck's own hands
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
-const LOOK_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch', 'LSP'])
+// Glob is a search: free, like a bash search, so it is no look at all. Grep is free too, except when it prints
+// the matching lines (output_mode content): that can read a whole file, so it is one look (see leadHands).
+const LOOK_TOOLS = new Set(['Read', 'Grep', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch', 'LSP'])
 
 // The lead duck's own notes, free at any time and no quick look: this project's memory folder, and this
 // session's own scratchpad and task output. Never another project's memory, nor another session's
@@ -3795,6 +5098,10 @@ function shellParts(line: string): ShellWord[][] | undefined {
       end()
       if (c === '&' && line[i + 1] !== '&') return undefined
       if ((c === '&' || c === '|') && line[i + 1] === c) i++
+      parts.push([])
+    } else if (c === '(' || c === ')') {
+      // A subshell or `$( )` ends the word: `2>/dev/null)` redirects to /dev/null, not to a file named "/dev/null)".
+      end()
       parts.push([])
     } else if (c === '>') {
       // `2>`: the number is the stream, not a word.
@@ -3905,6 +5212,7 @@ function plainParts(command: string, allowSemicolon: boolean): string[] | undefi
 
 // Cheap read-only checks, free at any time:
 // where the branch is, CI's state, a file opened for the person to see. Each part of a pipeline one.
+// head, tail, awk, grep, git diff and git show are free only while they list or filter (dumpsContent below).
 const STATUS_PART = /^(cd\s+\S+|git\s+(status|log|worktree\s+list|rev-parse|diff|show)\b(?!.*--output).*|git\s+branch(\s+(--show-current|-a|-r|-vv?|--list))*|gh\s+(pr|run)\s+(checks|view|list|status)\b(?!.*--watch).*|open\s+[^\s:-][^\s:]*|head\b.*|tail\b.*|grep\b.*|awk\b.*|wc\b.*|sort\b.*|echo\s+-*\s*)$/
 // awk that runs commands or reads its program from a file; sort that writes a file or runs a program;
 // open on an app, a script or anything that runs.
@@ -3912,11 +5220,69 @@ const AWK_RUNS = /\bsystem\b|\bgetline\b|(?:^|\s)-(?:f|E|i|l)\b|--(?:file|exec|i
 const SORT_WRITES = /(?:^|\s)-[A-Za-z]*[oT]|--(?:output|compress-program|temporary-directory)\b/
 const OPEN_RUNS = /\.(app|command|tool|terminal|sh|zsh|bash|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|prefpane|webloc|inetloc|fileloc|url|jar)\/?$/i
 
+// A command part's words, a quoted string as one word with its quotes dropped.
+const wordsOf = (x: string) => (x.match(/'[^']*'|"[^"]*"|\S+/g) ?? []).map(w => w.replace(/^(['"])(.*)\1$/, '$2'))
+// A pattern that matches every line (or every empty one): a grep with it prints a whole file.
+const MATCH_ALL = /^\^?(\.[*+]?)?\$?$/
+const MATCH_ALL_INVERTED = /^\^(\\s\*|\[\[:space:\]\]\*)?\$$/
+
+// Whether a free-looking command part prints a file's content rather than listing or filtering: head, tail or awk
+// given a file (they read a pipe when given none), grep with a match-everything pattern over a file or folder (-l, -L and -c only list),
+// git diff and git show without --stat, --name-only, --name-status, --shortstat, --numstat or --no-patch. Such a part is a quick look.
+function dumpsContent(part: string): boolean {
+  const [program = '', ...args] = wordsOf(part)
+  if (program === 'head' || program === 'tail') return args.some(w => !w.startsWith('-') && !/^[+-]?\d+[a-zA-Z]*$/.test(w))
+  if (program === 'awk') {
+    let positional = 0
+    for (let i = 0; i < args.length; i++) {
+      const w = args[i] ?? ''
+      if (w === '-F' || w === '-v') i++
+      else if (!w.startsWith('-')) positional++
+    }
+
+    return positional > 1
+  }
+  if (program === 'git') return /^git\s+(diff|show)\b/.test(part) && !/\s(--(stat|name-only|name-status|shortstat|numstat|no-patch)\b|-s)(\s|=|$)/.test(part)
+  if (program !== 'grep') return false
+  let lists = false
+  let recursive = false
+  let invert = false
+  const patterns: string[] = []
+  const rest: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i] ?? ''
+    if (/^--(files-with-matches|files-without-match|count)$/.test(w)) lists = true
+    else if (/^--(recursive|dereference-recursive)$/.test(w)) recursive = true
+    else if (w === '--invert-match') invert = true
+    else if (w.startsWith('--regexp=')) patterns.push(w.slice(9))
+    else if (w === '--regexp') patterns.push(args[++i] ?? '')
+    else if (/^-[^-]/.test(w)) {
+      // A short-flag cluster: letters up to one that takes a value (the rest of the word, else the next word).
+      const letters = w.slice(1)
+      const at = letters.search(/[efmABCd]/)
+      for (const ch of at < 0 ? letters : letters.slice(0, at)) {
+        if (ch === 'l' || ch === 'L' || ch === 'c') lists = true
+        else if (ch === 'r' || ch === 'R') recursive = true
+        else if (ch === 'v') invert = true
+      }
+      if (at >= 0) {
+        const attached = letters.slice(at + 1)
+        const value = attached !== '' ? attached : (args[++i] ?? '')
+        if (letters[at] === 'e') patterns.push(value)
+      }
+    } else if (!w.startsWith('--')) rest.push(w)
+  }
+  if (patterns.length === 0) patterns.push(rest.shift() ?? 'x')
+  if (lists || (rest.length === 0 && !recursive)) return false
+
+  return patterns.some(p => (invert ? MATCH_ALL_INVERTED.test(p) : MATCH_ALL.test(p)))
+}
+
 function isStatusCheck(command: string): boolean {
   const parts = plainParts(command, false)
   if (parts === undefined || command.includes('$(') || command.includes('${')) return false
 
-  return parts.every(x => STATUS_PART.test(x) && !(x.startsWith('awk') && AWK_RUNS.test(x)) && !(x.startsWith('sort') && SORT_WRITES.test(x)) && !(x.startsWith('open') && OPEN_RUNS.test(x)))
+  return parts.every(x => STATUS_PART.test(x) && !dumpsContent(x) && !(x.startsWith('awk') && AWK_RUNS.test(x)) && !(x.startsWith('sort') && SORT_WRITES.test(x)) && !(x.startsWith('open') && OPEN_RUNS.test(x)))
 }
 
 // Scripts in the session's own scratchpad and cmux tab commands, free too. A script is
@@ -3937,8 +5303,10 @@ const isCmuxPart = (x: string) => CMUX_PART.test(x) && !(/^cmux\s+new-surface\b/
 const FILTER_PART = /^(head|tail|grep|wc)\b.*$/
 const INNER_PART = /^(cmux\s.*|echo\b.*|grep\b.*)$/
 
-function isFreeRun(command: string): boolean {
-  if (command.includes('..')) return false
+function isFreeRun(commandLine: string): boolean {
+  if (commandLine.includes('..')) return false
+  // A leading `cd <dir> &&` only moves the shell: it doesn't make the rest a look.
+  const command = commandLine.replace(/^\s*cd\s+[\w./~@+-]+\s*&&\s*/, '')
   const script = scriptPart()
   let inner = true
   const outer = command.replace(/\$\(([^()]*)\)/g, (_, body: string) => {
@@ -3951,27 +5319,261 @@ function isFreeRun(command: string): boolean {
   const parts = plainParts(outer, true)
   if (parts === undefined) return false
   const isScript = (x: string) => script !== undefined && script.test(x)
-  const ok = (x: string) => isScript(x) || isCmuxPart(x) || FILTER_PART.test(x) || /^\w+=SUB$/.test(x)
+  const ok = (x: string) => isScript(x) || isCmuxPart(x) || (FILTER_PART.test(x) && !dumpsContent(x)) || /^\w+=SUB$/.test(x)
 
   return parts.every(ok) && parts.some(x => isScript(x) || isCmuxPart(x) || /^\w+=SUB$/.test(x))
 }
 
-// What the lead duck may do itself, as the brain: edits always go to a helper, and a few quick looks
-// per request let it orient before it plans. Planning, helpers, handoffs and questions are free.
-// Says why when it isn't allowed.
-async function leadHands($: $, tool: string, call: Record<string, unknown> = {}): Promise<string | undefined> {
+// A new request from the person: fresh quick looks, and the lead duck's one small edit is open again.
+async function freshRequest($: $) {
+  await update($, looks, () => 0)
+  await update($, leadEdited, () => null)
+}
+
+const textLines = (text: string) => (text === '' ? 0 : text.split('\n').length)
+let editTicket = 0
+
+// What the lead duck was charged for a call it was let through, to hand back if the call then fails.
+type EditCharge = { file: string; lines: number }
+const TO_HELPER = 'Start one with the Agent tool (haiku for a small edit you can spell out exactly, sonnet when it needs judgment).'
+const editLimit = () => `one file, up to ${leadEditLines} lines per request`
+
+// What the lead duck may do itself, as the brain: one small edit of one existing file per request (leadEditLines changed lines
+// at most, none under a helper), and a few quick looks to orient itself before it plans. Planning, helpers, handoffs and
+// questions are free. Says why when it isn't allowed. The lines are charged before the call runs (edits made at the same
+// moment must each count) and recorded in `charges`, to be handed back if the call fails (refundEdit).
+async function leadEdit($: $, tool: string, call: Record<string, unknown>, charges: EditCharge[]): Promise<string | undefined> {
+  if (leadEditLines === 0) return `You're the lead duck: edits go to a helper. ${TO_HELPER}`
+  const limit = editLimit()
+  if (tool !== 'Edit' && tool !== 'MultiEdit') return `You're the lead duck: edits go to a helper, apart from a small Edit of one existing file (${limit}). ${tool === 'Write' ? 'New files and whole-file rewrites' : tool} go to a helper. ${TO_HELPER}`
+  const file = typeof call.file_path === 'string' ? absPath(call.file_path) : undefined
+  const pairs = (tool === 'Edit' ? [call] : Array.isArray(call.edits) ? call.edits : []) as Record<string, unknown>[]
+  if (file === undefined || pairs.length === 0 || pairs.some(x => typeof x?.old_string !== 'string' || x.old_string === '' || typeof x.new_string !== 'string')) {
+    return `You're the lead duck: a new file or an unclear edit goes to a helper (you may Edit one existing file: ${limit}).`
+  }
+  // The changed lines: the larger of the old and the new text, for each occurrence a replace_all changes.
+  let lines = 0
+  for (const x of pairs) {
+    const old = x.old_string as string
+    let times = 1
+    if (x.replace_all === true) {
+      const text = await fileText($, file)
+      if (typeof text !== 'string') return `You're the lead duck: a replace_all you can't count goes to a helper (${limit}).`
+      times = Math.max(1, text.split(old).length - 1)
+    }
+    lines += Math.max(textLines(old), textLines(x.new_string as string)) * times
+  }
+
+  return chargeEdit($, file, lines, charges)
+}
+
+// The lead duck's edit of `file`, `lines` changed lines: refused under a running helper, for a second file or past the budget;
+// else counted against the budget now.
+async function chargeEdit($: $, file: string, lines: number, charges: EditCharge[]): Promise<string | undefined> {
+  const limit = editLimit()
+  const target = (await targetOf($, file.slice(0, file.lastIndexOf('/')) || '/')) ?? { path: file.slice(0, file.lastIndexOf('/')) || '/', repo: false }
+  const fallback = (await targetOf($, cwd || projectRoot)) ?? { path: cwd || projectRoot || '/', repo: false }
+  const under = helperEditingIn(target, activeCheckoutRuns(''), fallback)
+  if (under !== undefined) return `"${clipText(under.description, 50)}" is editing this checkout, and you must not write under a helper: send one, or wait for it to report (you may Edit ${limit}).`
+  const ticket = ++editTicket
+  // update() reads and writes as one step, so edits made at the same moment are each counted.
+  const now = await update($, leadEdited, cur => {
+    if (cur !== null && cur.file !== file) return cur
+    const total = (cur?.lines ?? 0) + lines
+    return total > leadEditLines ? cur : { file, lines: total, by: ticket }
+  })
+  if (now?.by === ticket) {
+    charges.push({ file, lines })
+
+    return undefined
+  }
+  if (now !== null && now !== undefined && now.file !== file) return `You've already edited ${now.file.split('/').pop()} this request (${limit}): send a helper for the rest.`
+
+  return `That edit is ${lines} changed ${lines === 1 ? 'line' : 'lines'}, over your limit (${limit}; ${now?.lines ?? 0} used): send a helper.`
+}
+
+// An edit that failed (or was refused further down the line) used no lines: they go back, and a file with nothing left is not
+// the request's file any more.
+async function refundEdit($: $, charges: EditCharge[]) {
+  for (const c of charges) {
+    await update($, leadEdited, cur => {
+      if (cur === null || cur.file !== c.file) return cur
+      const left = cur.lines - c.lines
+
+      return left > 0 ? { ...cur, lines: left } : null
+    })
+  }
+}
+
+// Shell commands that change a file are edits too. What a command line writes outside the lead duck's own notes and /dev/null:
+// the files, each with the lines it adds when that is plain (an append of a heredoc or an echo), else undefined; and `unclear`
+// when a target can't be worked out (a variable, a glob, a line that doesn't parse). Writes by sed -i, perl -i, tee, > and >>,
+// cp, mv, install, ln and dd. Scripts in the scratchpad are not looked into (the lead prompt says not to).
+type ShellWrite = { file: string; lines: number | undefined }
+const SHELL_WRITERS = />|\b(?:sed|perl|tee|cp|mv|install|ln|dd)\b/
+const STDIO_FILES = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '/dev/tty'])
+const PREFIX_WORDS = new Set(['sudo', 'command', 'builtin', 'nohup', 'time', 'env'])
+
+function projectWrites(command: string): { writes: ShellWrite[]; unclear: boolean } {
+  const none = { writes: [] as ShellWrite[], unclear: false }
+  if (!SHELL_WRITERS.test(command)) return none
+  // A heredoc's body is text, and its lines are what a write of it adds.
+  let line = command
+  let body: number | undefined
+  const here = /<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/.exec(command)
+  if (here !== null) {
+    const afterHead = command.indexOf('\n', here.index)
+    const rows = afterHead < 0 ? [] : command.slice(afterHead + 1).split('\n')
+    const end = rows.findIndex(r => r.trim() === here[2])
+    body = end < 0 ? rows.length : end
+    line = `${command.slice(0, here.index)}${afterHead < 0 ? '' : command.slice(here.index + here[0].length, afterHead)};${end < 0 ? '' : rows.slice(end + 1).join('\n')}`
+  }
+  line = line.replace(/\s*\d?>&\d\b/g, ' ').replace(/&>/g, '>').replace(/[\n\r]+/g, ';')
+  const parts = shellParts(line)
+  if (parts === undefined) return { writes: [], unclear: /(?<![\d&>=-])>(?!&)|\b(?:sed|perl)\s+-\S*i|\b(?:tee|cp|mv|install|ln|dd)\b/.test(line) }
+  const writes: ShellWrite[] = []
+  let unclear = false
+  let dir = cwd || projectRoot
+  // A path word to an absolute path, undefined for what can't be worked out.
+  const resolve = (word: string): string | undefined => {
+    if (word === '' || /[$`*?{}[\]]|^~[^/]/.test(word)) return undefined
+    let path = word === '~' || word.startsWith('~/') ? `${home}${word.slice(1)}` : word
+    if (!path.startsWith('/')) {
+      if (dir === '') return undefined
+      path = `${dir}/${path}`
+    }
+    const out: string[] = []
+    for (const seg of path.split('/')) {
+      if (seg === '..') out.pop()
+      else if (seg !== '' && seg !== '.') out.push(seg)
+    }
+
+    return `/${out.join('/')}`
+  }
+  const add = (word: string, lines: number | undefined) => {
+    const file = resolve(word)
+    if (file === undefined) unclear = true
+    else if (!STDIO_FILES.has(file) && !isOwnNote(file)) writes.push({ file, lines })
+  }
+  for (const words of parts) {
+    let at = 0
+    while (words[at] !== undefined && words[at]?.isRedirect !== true && (/^\w+=/.test(words[at]?.text ?? '') || PREFIX_WORDS.has(words[at]?.text ?? ''))) at++
+    const program = (words[at]?.text ?? '').replace(/^.*\//, '')
+    const args: string[] = []
+    const redirects: { to: string; isAppend: boolean }[] = []
+    for (let i = at + 1; i < words.length; i++) {
+      const w = words[i] as ShellWord
+      if (w.isRedirect === true) {
+        const to = words[++i]
+        if (to === undefined || to.isRedirect === true) unclear = true
+        else redirects.push({ to: to.text, isAppend: w.text === '>>' })
+      } else args.push(w.text)
+    }
+    // A redirect before the program (`> f cmd`) is a redirect too.
+    for (let i = 0; i < at; i++) {
+      const w = words[i] as ShellWord
+      if (w.isRedirect === true) redirects.push({ to: words[i + 1]?.text ?? '', isAppend: w.text === '>>' })
+    }
+    const text = args.join(' ')
+    const echoed = program === 'echo' || program === 'printf' ? 1 + (text.match(/\\n/g) ?? []).length : undefined
+    for (const r of redirects) add(r.to, r.isAppend ? (body ?? echoed) : undefined)
+    const flags = args.filter(a => a.startsWith('-') && a.length > 1)
+    const operands = args.filter(a => !a.startsWith('-') || a === '-')
+    if (program === 'cd' || program === 'pushd') {
+      const to = operands[0] === undefined ? undefined : resolve(operands[0])
+      if (to === undefined) dir = ''
+      else dir = to
+    } else if (program === 'tee') {
+      const isAppend = flags.some(f => /^-[A-Za-z]*a|^--append$/.test(f))
+      for (const f of operands) add(f, isAppend ? body : undefined)
+    } else if (program === 'sed' || program === 'perl') {
+      // -i edits in place; the program text is the first operand unless -e (or -f for sed) carries it.
+      const inPlace = program === 'sed' ? /^-[nEsruz]*i|^--in-place/ : /^-[pnlawsF0-9]*i/
+      const script = program === 'sed' ? /^-[A-Za-z]*[ef]$|^--(?:expression|file)$/ : /^-[A-Za-z]*[eE]$/
+      if (flags.some(f => inPlace.test(f))) {
+        const carries = args.some(a => script.test(a))
+        // The value after each -e/-f is not a file, nor is macOS sed's empty backup suffix.
+        const rest = [...args]
+        for (let i = 0; i < rest.length; i++) if (script.test(rest[i] ?? '')) rest.splice(i + 1, 1)
+        const files = rest.filter(a => !a.startsWith('-') && a !== '')
+        for (const f of carries ? files : files.slice(1)) add(f, undefined)
+        if (files.length < (carries ? 1 : 2)) unclear = true
+      }
+    } else if (program === 'cp' || program === 'mv' || program === 'install' || program === 'ln') {
+      const t = args.findIndex(a => a === '-t' || a === '--target-directory')
+      const dest = t >= 0 ? args[t + 1] : operands[operands.length - 1]
+      const sources = t >= 0 ? operands.filter(a => a !== args[t + 1]) : operands.slice(0, -1)
+      if (dest === undefined) unclear = true
+      else add(dest, undefined)
+      // A move takes the source away.
+      if (program === 'mv') for (const f of sources) add(f, undefined)
+    } else if (program === 'dd') {
+      for (const a of args) if (a.startsWith('of=')) add(a.slice(3), undefined)
+    }
+  }
+
+  return { writes, unclear }
+}
+
+// A shell command that writes a project file is an edit like any other: one existing file per request, the lines it adds
+// charged against the budget. Its lines are known only for an append of a heredoc or an echo (>>, tee -a); a rewrite (>, cp, mv, sed -i,
+// perl -i) can't be counted, so it is refused with the way out, rather than counted as the whole budget: Edit counts exactly.
+async function leadShellEdit($: $, found: { writes: ShellWrite[]; unclear: boolean }, charges: EditCharge[]): Promise<string | undefined> {
+  if (leadEditLines === 0) return `You're the lead duck: edits go to a helper, and a shell command that writes a file is one. ${TO_HELPER}`
+  const limit = editLimit()
+  const files = [...new Set(found.writes.map(w => w.file))]
+  const way = `Use the Edit tool on one existing file (${limit}) or send a helper. ${TO_HELPER}`
+  if (found.unclear || files.length > 1 || found.writes.some(w => w.lines === undefined)) {
+    return `You're the lead duck: a shell command that writes a project file (sed -i, perl -i, tee, >, cp, mv) is an edit the mod can't count or place. ${way}`
+  }
+  const file = files[0]
+  if (file === undefined) return undefined
+  if ((await fileText($, file)) === null) return `You're the lead duck: a new file goes to a helper. ${way}`
+  const lines = found.writes.reduce((n, w) => n + (w.lines ?? 0), 0)
+
+  return chargeEdit($, file, lines, charges)
+}
+
+async function leadHands($: $, tool: string, call: Record<string, unknown> = {}, charges: EditCharge[] = []): Promise<string | undefined> {
   if (isOwnBookkeeping(tool, call)) return undefined
-  if (EDIT_TOOLS.has(tool)) {
-    return "You're the lead duck: edits go to a helper. Start one with the Agent tool (haiku for a small edit you can spell out exactly, sonnet when it needs judgment)."
+  if (EDIT_TOOLS.has(tool)) return leadEdit($, tool, call, charges)
+  if (tool === 'Bash') {
+    const found = projectWrites(String(call.command ?? ''))
+    if (found.unclear || found.writes.length > 0) return leadShellEdit($, found, charges)
   }
   const isLook = LOOK_TOOLS.has(tool) || (tool.startsWith('mcp__') && !tool.startsWith('mcp__duckherd__'))
   if (!isLook) return undefined
+  // Grep that lists files or counts matches is a search; one that prints the matching lines can read a whole file.
+  if (tool === 'Grep' && call.output_mode !== 'content') return undefined
   if (tool === 'Bash' && (isStatusCheck(String(call.command ?? '')) || isFreeRun(String(call.command ?? '')))) return undefined
-  // update() reads and writes as one step, so looks taken at the same moment are each counted.
+
+  return takeLook($)
+}
+
+// One quick look: undefined while some are left, else why not. update() reads and writes as one step, so looks taken at
+// the same moment are each counted.
+async function takeLook($: $): Promise<string | undefined> {
   const used = await update($, looks, n => Math.min(n + 1, quickLooks + 1))
   if (used <= quickLooks) return undefined
 
   return `You've used your ${quickLooks === 1 ? 'one quick look' : `${quickLooks} quick looks`} for this request; hand this to a helper.`
+}
+
+// Claude Code's own read-only check (tool.check's e.isReadOnly, from v2.1.304) backs up the parser: a command the parser
+// let go free as a status check, made only of programs that check covers, that Claude Code doesn't call read-only is a
+// quick look after all. Not cd (into another folder with git), gh, open or awk, which it never calls read-only. Older
+// versions, or one that can't be told: the parser alone.
+const READ_ONLY_PROGRAMS = new Set(['git', 'grep', 'head', 'tail', 'wc', 'sort', 'echo'])
+function isCoveredStatusCheck(command: string): boolean {
+  const parts = plainParts(command, false)
+
+  return parts !== undefined && isStatusCheck(command) && !isOwnNoteCommand(command) && parts.every(x => READ_ONLY_PROGRAMS.has(x.split(/\s+/)[0] ?? ''))
+}
+async function reportsReadOnly($: $): Promise<boolean> {
+  const version = (await $.session.version().catch(() => undefined))?.version
+  const [major = 0, minor = 0, patch = 0] = (/^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '') ?? []).slice(1).map(Number)
+
+  return major * 1e6 + minor * 1e3 + patch >= 2001304
 }
 
 // A helper's prompt starts with "Why <model>/<effort>: <reason>" (the effort part is optional); the model,
@@ -4008,6 +5610,8 @@ let leadOff = false
 // Whether this session's start-up (tools, names, panel, timers) has run; a session that starts off runs it at /duckherd on.
 let startedUp = false
 let startedIn = ''
+// The panel's opening from start-up, which start-up does not wait for; /duckherd on waits for it so the panel is up when it answers.
+let paneOpening: Promise<unknown> | undefined
 const LEAD_KEY = 'leadOn:'
 
 async function switchedOff($: $): Promise<boolean> {
@@ -4021,7 +5625,10 @@ async function setLead($: $, turnOn: boolean): Promise<string> {
   if (id !== '') await $.store.set(`${LEAD_KEY}${id}`, { on: turnOn, at: await $.clock.now() }).catch(() => undefined)
   if (turnOn) {
     if (startedUp) await openPane($).catch(() => undefined)
-    else await startUp($, startedIn)
+    else {
+      await startUp($, startedIn)
+      await paneOpening
+    }
     $.ui.invalidate('ui.render')
 
     return 'Duckherd on for this session.'
@@ -4034,11 +5641,27 @@ async function setLead($: $, turnOn: boolean): Promise<string> {
   return 'Duckherd off for this session: plain Claude from your next message.'
 }
 
-// A timer that does nothing while Duckherd is off.
+// A timer that does nothing while Duckherd is off. Start-up's timers are kept, so a second start-up (a /clear, a new
+// session in the process) stops the first set rather than running two of each.
+const startUpTimers: { cancel: () => void }[] = []
+function keepTimer(timer: unknown) {
+  if (typeof (timer as { cancel?: unknown } | undefined)?.cancel === 'function') startUpTimers.push(timer as { cancel: () => void })
+}
+function stopStartUpTimers() {
+  for (const timer of startUpTimers.splice(0)) {
+    try {
+      timer.cancel()
+    } catch {
+      // Already gone.
+    }
+  }
+}
 function tickWhileOn($: $, ms: number, fn: () => unknown) {
-  void $.clock.every(ms, async () => {
-    if (!(await switchedOff($))) await fn()
-  })
+  keepTimer(
+    $.clock.every(ms, async () => {
+      if (!(await switchedOff($))) await fn()
+    }),
+  )
 }
 
 // ---------------------------------------------------------------- the band's status line
@@ -4058,6 +5681,45 @@ let linesChanged = { added: 0, removed: 0 }
 let bandInPane = false
 // Whether the panel was the pane shown when last asked, so the band moves when another pane takes its place.
 let paneShownLast: boolean | undefined
+
+// The panel's beat, every 4 s, and on a drawing of the panel while it was last seen hidden (so opening it doesn't
+// wait for the beat): one look at whether it is the pane shown (the engine's record, no process). The band sits in
+// the panel while it is shown and moves back above the prompt when another pane takes its place (or comes back). The
+// Git tab follows edits every 4 s while it shows, its badge every half minute; hidden (another pane, another tab of
+// the terminal), git isn't read, and once shown again it is read at once, so the Git tab is never stale on opening.
+const PANE_BEAT_MS = 4000
+const PARKED_BEAT_MS = 60000
+let paneBeatAt = 0
+let changesShown = false
+let paneBeating = false
+let paneDrawnAt = -Infinity
+async function paneBeat($: $) {
+  if (paneBeating) return
+  paneBeating = true
+  try {
+    const shown = await isPaneShown($)
+    if ((bandInPane || paneShownLast === true) && shown !== paneShownLast) {
+      paneShownLast = shown
+      $.ui.invalidate('ui.render')
+    }
+    const justShown = shown && !changesShown
+    changesShown = shown
+    if (!shown) return
+    const now = await $.clock.now()
+    const seen = (await read($, changes))?.at ?? 0
+    if (justShown || ((await read($, tab)) === 'changes' ? now - seen >= 3500 : now - seen > 30000)) await refreshChanges($)
+  } finally {
+    paneBeating = false
+  }
+}
+
+// The panel drawn while last seen hidden: the beat at once (at most once a second), not at the next 4 s.
+async function paneDrawn($: $) {
+  const now = await $.clock.now()
+  if (now - paneDrawnAt < 1000 || (await switchedOff($))) return
+  paneDrawnAt = now
+  await paneBeat($)
+}
 
 // Whether the panel is the pane shown and drawn now, from the engine's record.
 async function isPaneShown($: $): Promise<boolean> {
@@ -4079,22 +5741,6 @@ async function statusFacts($: $): Promise<StatusFacts> {
   const model = await $.session.model().catch(() => '')
 
   return { folder, git: bandGit?.root === folder ? bandGit : undefined, model, effort: sentEffort, usage, lines: linesChanged, cacheLeft: cacheLastTurnAt === undefined ? undefined : Math.max(0, cacheLastTurnAt + ttlMs(cacheTtl) - at), now: at }
-}
-
-// The band's one row, fitted to `width`: what the person's own status line shows (statusPieces).
-async function bandRow($: $, ui: ElementTable, width: number) {
-  const { Box, Text } = ui
-  const pieces = statusPieces(await statusFacts($), width)
-
-  return (
-    <Box key="band" flexDirection="row" width={width} overflow="hidden">
-      {pieces.map(p => (
-        <Text key={p.key} wrap="truncate-end" {...(p.color !== undefined ? { color: p.color } : {})} {...(p.bold === true ? { bold: true } : {})} {...(p.dim === true ? { dimColor: true } : {})}>
-          {p.text}
-        </Text>
-      ))}
-    </Box>
-  )
 }
 
 // `git status` in the session's folder: the branch (or the short commit when detached) and whether anything is
@@ -4155,11 +5801,84 @@ async function helperChanges($: $): Promise<HelperChange[]> {
 // The panel (panel.tsx) reads the lead duck's side only through this, besides the state atoms: what it shows,
 // read live, and the actions its presses call, bound to the drawing's $. `taskTotals` and `helperChanges` are for the
 // panel's next design (task time and tokens, helpers' files); panel.tsx's PanelCore type takes them on with it.
+// What the panel draws with, in place of $ (panel.tsx may not be handed $: an older Claude Code follows $ only into functions of this file).
+function paneIO($: $, e: Parameters<typeof drawPane>[1]): PaneIO {
+  return {
+    ui: $.ui.resolve(e),
+    now: () => $.clock.now(),
+    usage: () => $.session.usage(),
+    invalidate: () => $.ui.invalidate('ui.render'),
+    focus: input => $.ui.focus(input),
+    toolCall: call => $.tool.call(call),
+    submit: prompt => $.prompt.submit(prompt),
+    fill: prompt => $.prompt.fill(prompt),
+    copy: input => $.ui.copy(input),
+    read: {
+      tab: () => read($, tab),
+      task: () => read($, task),
+      plan: () => read($, plan),
+      handoffs: () => read($, handoffs),
+      selectedHandoff: () => read($, selectedHandoff),
+      peers: () => read($, peers),
+      helperModel: () => read($, helperModel),
+      queue: () => read($, queue),
+      tellingSession: () => read($, tellingSession),
+      ducksCalm: () => read($, ducksCalm),
+      confirmRemove: () => read($, confirmRemove),
+      changes: () => read($, changes),
+      changesClosed: () => read($, changesClosed),
+      changeOpen: () => read($, changeOpen),
+      changeDiff: () => read($, changeDiff),
+      memory: () => read($, memory),
+      stopAsk: () => read($, stopAsk),
+      selected: () => read($, selected),
+      reportOpen: () => read($, reportOpen),
+      stepsOpen: () => read($, stepsOpen),
+      picked: () => read($, picked),
+      modelsOpen: () => read($, modelsOpen),
+      checkoutsOpen: () => read($, checkoutsOpen),
+      othersOpen: () => read($, othersOpen),
+      sessionOpen: () => read($, sessionOpen),
+    },
+    update: {
+      tab: change => update($, tab, change),
+      task: change => update($, task, change),
+      plan: change => update($, plan, change),
+      handoffs: change => update($, handoffs, change),
+      selectedHandoff: change => update($, selectedHandoff, change),
+      peers: change => update($, peers, change),
+      helperModel: change => update($, helperModel, change),
+      queue: change => update($, queue, change),
+      tellingSession: change => update($, tellingSession, change),
+      ducksCalm: change => update($, ducksCalm, change),
+      confirmRemove: change => update($, confirmRemove, change),
+      changes: change => update($, changes, change),
+      changesClosed: change => update($, changesClosed, change),
+      changeOpen: change => update($, changeOpen, change),
+      changeDiff: change => update($, changeDiff, change),
+      memory: change => update($, memory, change),
+      stopAsk: change => update($, stopAsk, change),
+      selected: change => update($, selected, change),
+      reportOpen: change => update($, reportOpen, change),
+      stepsOpen: change => update($, stepsOpen, change),
+      picked: change => update($, picked, change),
+      modelsOpen: change => update($, modelsOpen, change),
+      checkoutsOpen: change => update($, checkoutsOpen, change),
+      othersOpen: change => update($, othersOpen, change),
+      sessionOpen: change => update($, sessionOpen, change),
+    },
+  }
+}
+
 function panelCore($: $): PanelCore & { taskTotals: () => Promise<TaskTotal[]>; helperChanges: () => Promise<HelperChange[]> } {
   return {
     get isStill() {
-      return !watching.value || !watching.shown
+      return !watching.value || !watching.shown || parkedAt !== undefined
     },
+    get parkedSince() {
+      return parkedAt
+    },
+    wake: () => void wake($),
     get root() {
       return projectRoot || cwd
     },
@@ -4181,8 +5900,14 @@ function panelCore($: $): PanelCore & { taskTotals: () => Promise<TaskTotal[]>; 
     get planDoneAt() {
       return planDoneAt
     },
+    get planMemory() {
+      return planMemory
+    },
     get activeTheme() {
       return activeTheme
+    },
+    get noArt() {
+      return noCreatures
     },
     get cacheTtl() {
       return cacheTtl
@@ -4240,14 +5965,16 @@ function panelCore($: $): PanelCore & { taskTotals: () => Promise<TaskTotal[]>; 
     ducksAsText: async () => (await read($, ducksText)) || (picturesFail && !picturesPicked),
     lookOf,
     stuckCheck: id => stuckChecks.get(id),
+    stepOf: id => stepOfHelperEver.get(id),
     isDigesting: id => digestsPending.has(id),
     throttleLine,
-    logShown,
     cmuxCommand: () => cmuxCommand($),
-    helperDays: () => helperDays($),
+    keepAwake: async () => ({ available: (await platformOf($)) !== 'other', on: keepAwakeOn }),
+    toggleKeepAwake: () => void toggleKeepAwake($),
+    keepWarm: () => keepWarmMode,
+    toggleKeepWarm: () => void setKeepWarm($, keepWarmMode === 'off' ? 'on' : 'off'),
     taskTotals: () => tasksNow($),
     helperChanges: () => helperChanges($),
-    entriesNow: () => entriesNow($),
     noteSurface: surface => {
       duckSurface = surface
       if (!duckSurface.image && !duckSurface.client && !picturesPicked) picturesFail = true
@@ -4256,6 +5983,7 @@ function panelCore($: $): PanelCore & { taskTotals: () => Promise<TaskTotal[]>; 
       pictured.set(key, { view, shown: png })
     },
     showBandInPane: () => {
+      if (!changesShown) void paneDrawn($).catch(() => undefined)
       if (!bandInPane) {
         bandInPane = true
         if (bandInPane) paneShownLast = true
@@ -4307,29 +6035,44 @@ function panelCore($: $): PanelCore & { taskTotals: () => Promise<TaskTotal[]>; 
     pickCheckout: path => pickCheckout($, path),
     toggleChange: (f, key) => toggleChange($, f, key),
     openFullDiff: f => openFullDiff($, f),
-    explainIdea: key => explainIdea($, key),
-    addExplanationToLog: key => addExplanationToLog($, key),
-    openLog: () => openLog($),
   }
 }
 
 // Start-up (everything but the /duckherd command): run at session start, or at /duckherd on for a session that started off.
 async function startUp($: $, cwdAtStart: string) {
+  stopStartUpTimers()
   startedUp = true
   startedIn = cwdAtStart
   cwd = (await $.env.get('PWD')) ?? ''
   home = (await $.env.get('HOME')) ?? ''
+  sharedScope = ((await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)) || `${home}/.claude`).replace(/\/+$/, '')
   tempDir = (await $.env.get('TMPDIR')) ?? ''
+  const steps = await read($, plan)
   for (const a of await read($, agents)) {
     if (a.status === 'running') {
       tracked.add(a.id)
       if (a.kind === 'helper') runningHelpers.add(a.id)
       if (NAMES.includes(a.letter)) namesInUse.set(a.id, a.letter)
+      // Shown at work from before a reload: Claude Code's list not naming it any more is its end, and the step it was on
+      // (one still doing) is its own again.
+      if (a.kind === 'helper') seenListed.add(a.id)
+      const own = a.kind === 'helper' && a.parent === undefined && !stepOfHelper.has(a.id) ? matchStep(steps, a.description) : undefined
+      if (own !== undefined && own.state === 'doing') {
+        // Of steps with the same text, one another restored helper hasn't taken.
+        const taken = new Set([...stepOfHelper.values()].map(t => t.index))
+        const index = steps.findIndex((p, i) => p.state === 'doing' && stepKey(p) === stepKey(own) && !taken.has(i))
+        stepOfHelper.set(a.id, { text: own.text, key: stepKey(own), index: index >= 0 ? index : steps.indexOf(own) })
+      }
     } else if (NAMES.includes(a.letter) && a.endedAt !== undefined) {
       namesFreed.set(a.letter, Math.max(namesFreed.get(a.letter) ?? 0, a.endedAt))
     }
   }
+  // A restored helper whose job shares no words with its step: it takes the doing step no helper is on.
+  await relinkSteps($)
   ownSessionId = await $.session.id()
+  // Notes to the lead duck still waiting when the mod reloaded; kept in the store as they change.
+  await loadLeadNotes($)
+  keepTimer($.clock.every(LEAD_NOTES_SAVE_MS, () => (leadNotesDirty ? saveLeadNotes($) : undefined)))
   pluginRoot = $.plugin.root
   // A session resumed after a restart: its tasks' figures and helpers' briefs back from the store.
   if (Object.keys(await read($, taskSpend)).length === 0) {
@@ -4338,9 +6081,13 @@ async function startUp($: $, cwdAtStart: string) {
   }
   await loadBriefs($, ownSessionId)
   await refreshTtl($)
-  keepWarmMode = asKeepWarmMode(await $.store.get('keepWarmMode').catch(() => undefined), settings.keepWarm)
+  // Per session: only this session's own saved choice counts. The old all-sessions 'keepWarmMode' is dropped, so
+  // nothing comes back on from it.
+  await $.store.delete('keepWarmMode').catch(() => undefined)
+  const savedWarm = (await $.store.get(`${WARM_KEY}${ownSessionId}`).catch(() => undefined)) as { mode?: unknown } | undefined
+  keepWarmMode = asKeepWarmMode(savedWarm?.mode, settings.keepWarm)
   keepWarmPaused = false
-  chatEffort = asChatEffort(await $.store.get('chatEffort').catch(() => undefined), settings.chatEffort)
+  chatEffort = settings.chatEffort
   await loadThrottle($)
   effortPick = undefined
   appEffortSeen = undefined
@@ -4351,8 +6098,12 @@ async function startUp($: $, cwdAtStart: string) {
   cacheHeld = undefined
   void pruneCacheKeys($, await $.clock.now())
   tickWhileOn($, 30000, () => keepWarmTick($).catch(() => undefined))
+  awakeBroken = false
+  awakeEnded = false
+  keepTimer($.clock.every(3000, () => keepAwakeSync($)))
   dashboardEnded = false
   dashboardState = undefined
+  dashboardSeen = false
   try {
     const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd: startedIn, timeoutMs: 10000 })
     projectRoot = top.exitCode === 0 ? top.stdout.trim() : startedIn
@@ -4364,6 +6115,7 @@ async function startUp($: $, cwdAtStart: string) {
   usableNames = new Set(registeredNames)
   // The status file (statusFiles on only), checked every 3 s: it costs a read of the state and nothing when unchanged.
   if (settings.statusFiles) tickWhileOn($, DASHBOARD_TICK_MS, () => writeDashboard($).catch(() => undefined))
+  void pruneStatusFiles($, await $.clock.now()).catch(() => undefined)
   // The Sessions tab and its badge stay current while the panel shows, without a Refresh press: every
   // 20 s on the tab, every minute off it.
   tickWhileOn($, 20000, async () => {
@@ -4401,31 +6153,24 @@ async function startUp($: $, cwdAtStart: string) {
   tickWhileOn($, 30000, async () => {
     if ((await read($, tab)) === 'sessions' && (await isPaneUp($))) await refreshMemory($)
   })
-  // The Changes tab follows edits every few seconds while it shows; its badge every half minute.
-  tickWhileOn($, 4000, async () => {
-    if (!(await isPaneUp($))) return
-    const seen = (await read($, changes))?.at ?? 0
-    if ((await read($, tab)) === 'changes' || (await $.clock.now()) - seen > 30000) await refreshChanges($)
+  // The panel's one beat (paneBeat): the band's place and the Git tab's reads.
+  changesShown = false
+  // Parked (see parkedSince), the beat slows to once a minute.
+  tickWhileOn($, PANE_BEAT_MS, async () => {
+    if (parkedAt !== undefined) {
+      const now = await $.clock.now()
+      if (now - paneBeatAt < PARKED_BEAT_MS) return
+      paneBeatAt = now
+    }
+    await paneBeat($)
   })
-  const pick = asChoice(await $.store.get('helperModel'))
+  // Per session: only this session's own pick counts. The old all-sessions 'helperModel' is dropped, so it stops
+  // overriding the /config setting.
+  await $.store.delete('helperModel').catch(() => undefined)
+  const savedModel = (await $.store.get(`${MODEL_KEY}${ownSessionId}`).catch(() => undefined)) as { model?: unknown } | undefined
+  const pick = asChoice(savedModel?.model) ?? asChoice(settings.helperModel)
   if (pick !== undefined && !(await read($, started))) await update($, helperModel, () => pick)
-  const saved = await $.store.get('log')
-  if (Array.isArray(saved) && (await read($, log)).length === 0) await update($, log, () => saved as LogEntry[])
-  void loadLearning($)
 
-  await $.command.register({
-    name: 'helpers',
-    description: 'Pick the model for helpers, or let the lead duck pick per helper',
-    argumentHint: 'haiku | sonnet | opus | auto',
-  })
-  await $.command.register({ name: 'learn', description: 'Explain what we just did and save it to your learning log' })
-  await $.command.register({ name: 'tell', description: 'Send a message to a running helper', argumentHint: '<name> <message>' })
-  await $.command.register({ name: 'helper-stop', description: 'Stop a running helper by name', argumentHint: '<name>' }).catch(() => undefined)
-  await $.command.register({ name: 'crew', description: 'The ducks: sounds on, quiet or off; calm or lively; pictures or text', argumentHint: 'on | quiet | off | calm | lively | pictures | text | theme <name>' }).catch(() => undefined)
-  await $.command.register({ name: 'keep-warm', description: 'Ping the session just before its prompt cache goes cold (auto: only during a big unfinished plan)', argumentHint: 'on | off | auto' }).catch(() => undefined)
-  await $.command.register({ name: 'handoff', description: 'Haiku writes HANDOFF.md so a fresh chat can carry on this work' }).catch(() => undefined)
-  await $.command.register({ name: 'chat-effort', description: "The lead duck's own effort: auto judges each prompt, off leaves it, or pin a level", argumentHint: CHAT_EFFORT_CHOICES.join(' | ') }).catch(() => undefined)
-  await $.command.register({ name: 'throttle', description: 'Usage throttle: show it, or set on, off or boost (off until the current windows reset)', argumentHint: 'on | off | boost' }).catch(() => undefined)
   const savedNotify = await $.store.get('notifyOn')
   if (typeof savedNotify === 'boolean') await update($, notifyOn, () => savedNotify)
   const savedQuack = await $.store.get('quackOn')
@@ -4436,7 +6181,7 @@ async function startUp($: $, cwdAtStart: string) {
   if (typeof savedCalm === 'boolean') await update($, ducksCalm, () => savedCalm)
   const savedText = await $.store.get('ducksText')
   if (typeof savedText === 'boolean') await update($, ducksText, () => savedText)
-  // Kept false only by `/crew pictures`: the person's pick over the automatic text ducks.
+  // Kept false only by `/duckherd crew pictures`: the person's pick over the automatic text ducks.
   picturesPicked = savedText === false
 
   await $.tool.register({
@@ -4478,38 +6223,8 @@ async function startUp($: $, cwdAtStart: string) {
       required: ['session', 'prompt'],
     },
   })
-  await $.tool.register({
-    name: 'lesson',
-    description:
-      'Save a plain-English explanation of what we did, and 1 or 2 lessons, to the person\'s learning log. Only when the person asks (/learn).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        what: { type: 'string', description: 'What we did, in 2 to 4 short plain sentences' },
-        lessons: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              idea: { type: 'string', description: 'The system-design idea, named in a few words' },
-              text: { type: 'string', description: 'One plain line on why it mattered here' },
-              topic: { type: 'string', enum: [...TOPICS], description: 'The theme it belongs to' },
-            },
-            required: ['idea', 'text'],
-          },
-        },
-        from: { type: 'string', description: 'Where it came from, in a few words (e.g. "task: client filter")' },
-      },
-      required: ['what', 'lessons'],
-    },
-  })
 
-  tickWhileOn($, 5000, async () => {
-    // Those waiting on background work: done once Claude Code says so.
-    for (const a of await read($, agents)) {
-      if (a.background !== undefined && tracked.has(a.id) && (await agentState($, a.id)) === 'ended') await finishHelper($, a.id)
-    }
-  })
+  tickWhileOn($, 5000, () => sweepEnded($))
   // Ducks move on their own (duck-view.tsx). The panel redraws only when what it shows changes: a duck
   // that starts or stops (a helper running, or just finished and reacting), the lead duck starting or
   // resting, the person leaving or coming back to cmux (the ducks stand still meanwhile), and while
@@ -4519,16 +6234,24 @@ async function startUp($: $, cwdAtStart: string) {
   pacedEvery($, 1000, async () => {
     const now = await $.clock.now()
     const withDuck = (await read($, agents))
-      .filter(a => a.status === 'running' || (a.endedAt !== undefined && now - a.endedAt < REACT_MS))
+      .filter(a => a.status === 'running' || (a.endedAt !== undefined && now - a.endedAt < HOLD_MS))
       .map(a => a.id)
       .join(',')
+    // A step just added to the plan shows its "+ new" mark for a while, then the mark goes.
+    const marked = Object.values(planMemory.added).some(at => now - at < NEW_MS)
     const isFinishing = planDoneAt !== undefined && now - planDoneAt < FINISH_MS
-    const isBusy = withDuck !== '' || leadSince !== undefined || isFinishing
-    if (!(await isPaneUp($))) return
-    const isWatching = await isWatched($)
+    const isBusy = withDuck !== '' || leadSince !== undefined || isFinishing || marked
+    const isUp = await isPaneUp($)
+    if (lastActiveAt === 0) lastActiveAt = now
+    parkedAt = parkedSince({ now, lastTurnAt: cacheLastTurnAt, lastActiveAt, ttl: ttlMs(cacheTtl), busy: isBusy || runningHelpers.size > 0 })
+    paneBusy = isBusy && isUp
+    paneUpLast = isUp
+    if (!isUp) return
+    // Asked (3 processes under cmux) only while ducks are drawn or work goes on; at rest it is not part of what the panel shows.
+    const isWatching = watchNeeded() ? await isWatched($) : true
     const shown = await read($, tab)
     const ticks = isBusy && isWatching && shown === 'agents' ? Math.floor(now / 5000) : ''
-    const showing = isBusy ? `${withDuck}|${leadSince !== undefined}|${isFinishing}|${isWatching}|${ticks}` : `idle|${Math.floor(now / 60000)}`
+    const showing = isBusy ? `${withDuck}|${leadSince !== undefined}|${isFinishing}|${marked}|${isWatching}|${ticks}` : parkedAt !== undefined ? `parked|${parkedAt}` : `idle|${Math.floor(now / 60000)}`
     if (showing !== drawnFor) {
       drawnFor = showing
       $.ui.invalidate('ui.render')
@@ -4537,7 +6260,7 @@ async function startUp($: $, cwdAtStart: string) {
   // The ducks drawn as pictures move a beat at a time, each swapped in place for its next picture
   // when that differs; they stand still while the person is in another app.
   pacedEvery($, CREATURE_TICK_MS, async () => {
-    if (pictured.size === 0 || !watching.value || !watching.shown) return
+    if (noCreatures || pictured.size === 0 || !watching.value || !watching.shown || parkedAt !== undefined) return
     const now = await $.clock.now()
     for (const key of [...pictured.keys()]) {
       // The latest the panel drew for it, read afresh: one drawn while an earlier swap was on its way
@@ -4556,12 +6279,12 @@ async function startUp($: $, cwdAtStart: string) {
         picturesFail = true
         if (!textToldOnce) {
           textToldOnce = true
-          toast($, "This terminal doesn't show pictures, so the ducks are drawn as text. /crew pictures to keep pictures anyway.")
+          toast($, "This terminal doesn't show pictures, so the ducks are drawn as text. /duckherd crew pictures to keep pictures anyway.")
         }
         $.ui.invalidate('ui.render')
       }
     }
-  })
+  }, () => parkedAt !== undefined)
   // A helper stuck: checked every 15 s. Its duck dozing off after 3 quiet minutes says
   // nothing on its own; a long build is quiet too.
   tickWhileOn($, 15000, () => checkOnHelpers($))
@@ -4580,15 +6303,6 @@ async function startUp($: $, cwdAtStart: string) {
   tickWhileOn($, SWEEP_MS, () => sweepLeftovers($))
   // The panel's clock of how long the lead duck has been going, and the band's usage and git, move on every half minute.
   tickWhileOn($, 30000, () => $.ui.invalidate('ui.render'))
-  // The band sits in the panel's Agents tab while the panel is the pane shown: when another pane takes its
-  // place (or it comes back), the band moves back above the prompt, within 2 s.
-  tickWhileOn($, 2000, async () => {
-    if (!bandInPane && paneShownLast !== true) return
-    const shown = await isPaneShown($)
-    if (shown === paneShownLast) return
-    paneShownLast = shown
-    $.ui.invalidate('ui.render')
-  })
 
   // The first time ever, a welcome; outside cmux, one hint, once ever (helpers' tabs and well-aimed
   // notifications need it), left for a later start when the welcome just showed, so one note shows at a time.
@@ -4598,7 +6312,7 @@ async function startUp($: $, cwdAtStart: string) {
   // session: a reload leaves the panel as the person has it.
   if (!(await read($, started))) {
     await update($, started, () => true)
-    void openPane($, 'agents')
+    paneOpening = openPane($, 'agents').catch(() => undefined)
   }
 }
 
@@ -4609,42 +6323,108 @@ export const register: Register = (on, options) => {
   linesChanged = { added: 0, removed: 0 }
   bandInPane = false
   paneShownLast = undefined
+  changesShown = false
+  paneBeating = false
+  paneDrawnAt = -Infinity
+  sharedReady = false
   cacheLastTurnAt = undefined
+  parkedAt = undefined
+  lastActiveAt = 0
   cacheTtl = '1h'
   nudgedFor = undefined
-  lessonsSetting = typeof options.lessonsFile === 'string' ? options.lessonsFile.trim() : ''
   settings = readSettings(options)
+  stopAwake()
+  keepAwakeOn = settings.keepAwake
+  awakeBroken = false
+  awakeEnded = false
+  ownPid = undefined
   leadOff = !settings.startOn
+  planHadFailure = false
+  checkoutRuns.clear()
+  targetCache.clear()
+  plainCache.clear()
+  editingSaid = undefined
   startedUp = false
   startedIn = ''
   quickLooks = settings.quickLooks
+  leadEditLines = settings.leadEditLines
   throttleLimits = { fiveTight: settings.throttleFiveHour, weekMargin: settings.throttleWeekMargin }
   themes = []
   themeProblems = []
   activeTheme = undefined
+  noCreatures = false
   NAMES = DUCK_TYPES
   themeFolders.clear()
   themeClips.clear()
   leadRequest = undefined
   tasksSaving = false
   tasksDirty = false
+  spendTimer?.cancel()
+  spendTimer = undefined
+  spendTimerWanted = false
+  spendFlushedAt = 0
+  tasksStale = false
   daySpendDue.clear()
   dayWrites = Promise.resolve()
   tokensSettled.clear()
   tokensTried.clear()
   liveAfterFinish.clear()
+  endSeen.clear()
+  endMissed.clear()
+  turnEndAt.clear()
+  turnEnding.clear()
+  seenListed.clear()
+  lastSaid.clear()
+  reportReached.clear()
+  fromWaiting.clear()
+  endUndo.clear()
+  checkoutRunOf.clear()
+  ending.clear()
+  unannounced.clear()
+  stoppedByLead.clear()
+  sweeping = false
+  wakeDue = false
+  wakeFrom = undefined
+  reportsHeld = 0
+  noticesDue.clear()
+  noticeHeard.clear()
+  helperEndedAt = 0
+  leadTurnsEnded = 0
+  stopStartUpTimers()
+  paneBusy = false
+  paneUpLast = false
+  staleToldFor = undefined
   stepOfHelper.clear()
+  stepOfHelperEver.clear()
+  orphanSeen.clear()
   dispatching.clear()
+  leadTurnStarts = 0
+  leadSteps = 0
+  leadEndedEarly = false
+  leadCalls.clear()
+  leadCompacting = 0
+  leadRequesting = 0
+  sectionDue = false
+  leadMessages = undefined
+  reportsHandled.clear()
+  spawnsInFlight = 0
+  unknownSeen.clear()
+  adopted.clear()
+  untrackedEdits.clear()
+  askAlerts.clear()
   baselines.clear()
   helperOfCall.clear()
   finishing.clear()
   on('session.start', async ($, e, next) => {
     if (await onDesktop($)) return next(e)
     startedIn = e.cwd
+    // Nothing carries over from a session before this one in the process (a /clear, a new session): the setting,
+    // unless this session's own kept choice says otherwise.
+    leadOff = !settings.startOn
     // A choice made in this session with /duckherd on|off, kept across a resume, wins over the setting.
     const kept = await $.store.get(`${LEAD_KEY}${await $.session.id().catch(() => '')}`).catch(() => undefined)
     if (typeof kept === 'object' && kept !== null && typeof (kept as { on?: unknown }).on === 'boolean') leadOff = !(kept as { on: boolean }).on
-    await $.command.register({ name: 'duckherd', description: 'Duckherd mode: plan a task and run it with helpers', argumentHint: '[task] | on | off | next <task> | doctor | panel | notify on|off' })
+    await $.command.register({ name: 'duckherd', description: 'Duckherd mode: plan a task and run it with helpers', argumentHint: DUCKHERD_HINT })
     if (!leadOff) await startUp($, e.cwd)
 
     return next(e)
@@ -4657,30 +6437,48 @@ export const register: Register = (on, options) => {
     const what = e.args.trim()
     const turn = /^(on|off)$/i.exec(what)
     if (turn !== null) return { text: await setLead($, (turn[1] ?? '').toLowerCase() === 'on') }
+    if (what.toLowerCase() === 'help' || what === '?') return { text: duckherdHelp() }
     if (leadOff) return { text: 'Duckherd is off for this session. /duckherd on turns it on.' }
-    const queued = /^next\s+(.+)$/is.exec(what)
-    if (queued !== null) {
-      const queuedTask = (queued[1] ?? '').trim()
-      await update($, queue, list => [...list, queuedTask])
-      const lined = await read($, queue)
-      const isIdle = (await read($, task)) === null || ((await read($, plan)).length > 0 && (await read($, plan)).every(p => p.state === 'done'))
-      if (isIdle && leadSince === undefined) void $.clock.after(100, () => startNext($))
-      return { text: isIdle ? `Starting it now: ${queuedTask}` : `Lined up (${lined.length} waiting): it starts once this task's plan is done.` }
-    }
     if (what.toLowerCase() === 'doctor') {
       const report = await doctorReport($)
       if (report.includes('⚠')) void openPane($, 'sessions')
       return { text: report }
     }
-    // The old `/duckherd dashboard`: one line, and no task named "dashboard".
-    if (what.toLowerCase() === 'dashboard') return { text: DASHBOARD_GONE }
     if (what.toLowerCase() === 'panel') return { text: await togglePanel($) }
+    if (what.toLowerCase() === 'help' || what === '?') return { text: duckherdHelp() }
+    // `/duckherd compact`: the Haiku summary, the same compaction as the panel's compact button.
+    if (what.toLowerCase() === 'compact') {
+      if (isCompacting) return { text: 'Already compacting.' }
+      void $.clock.after(0, () => compactLead($, ''))
+      return { text: 'Compacting. A note says whether Haiku wrote the summary.' }
+    }
+    // `/duckherd crew [...]`: what /duckherd crew was, with the same words.
+    const crew = /^crew(?:\s+(.*))?$/is.exec(what)
+    if (crew !== null) return { text: await setCrew($, crew[1] ?? '') }
+    const warm = /^keep-warm(?:\s+(.*))?$/is.exec(what)
+    if (warm !== null) return { text: await setKeepWarm($, (warm[1] ?? '').trim().toLowerCase()) }
+    const helperCmd = /^helper(?:\s+(.*))?$/is.exec(what)
+    if (helperCmd !== null) return { text: await helperCommand($, (helperCmd[1] ?? '').trim()) }
     const notifyWord = /^notify(?:\s+(\S+))?$/i.exec(what)
     if (notifyWord !== null) return { text: await setNotify($, (notifyWord[1] ?? '').toLowerCase()) }
-    await update($, looks, () => 0)
+    // A text that begins with a slash can't be submitted as the person's prompt (it would run a command): said so, not dropped.
+    if (what.startsWith('/')) return { text: "A task can't begin with a slash, it would be taken for a command. Say it in words, like /duckherd run the review on the open PR." }
+    // A task while the lead is busy is lined up behind the current plan.
+    if (what !== '') {
+      if (await leadBusy($)) {
+        await update($, queue, list => [...list, what])
+        // The echo of the command shows the task's words to the lead duck; when session.append can't mask them, this says
+        // what they are.
+        noteForLead('lined', "The person lined up another task with /duckherd. It reaches you as its own prompt once this task is done: don't start it now, even if its words show in the conversation.")
+        const lined = await read($, queue)
+        return { text: `Lined up (${lined.length} waiting): it starts once this task is done.` }
+      }
+    }
+    await freshRequest($)
       if (what !== '') {
+      const wasTask = await read($, task)
       await update($, task, () => what)
-      await update($, plan, () => [])
+      await clearPlan($, wasTask)
     }
     await openPane($, 'agents')
     void refreshPeers($)
@@ -4688,89 +6486,6 @@ export const register: Register = (on, options) => {
     if (what !== '') void $.clock.after(100, () => $.prompt.submit({ text: what, asUser: true }))
 
     return { text: what === '' ? 'The lead duck is ready. Give me a task.' : 'On it.' }
-  })
-
-  on('command.run', { command: 'crew' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-
-    return ({ text: await setCrew($, e.args) })
-  })
-
-  on('command.run', { command: 'keep-warm' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    const said = e.args.trim().toLowerCase()
-    const why = `pings go ${warmWhen(keepWarmMode)}, about 3 minutes before the cache goes cold (TTL ${cacheTtl}), and stop after 3 hours without you typing`
-    if (said === '') return { text: keepWarmMode === 'off' ? 'Keep-warm is off. /keep-warm on|off|auto' : `Keep-warm is ${keepWarmMode}${keepWarmPaused ? ' (stopped: 3 hours without typing)' : ''}: ${why}.` }
-    const mode = asKeepWarmMode(said, null)
-    if (mode === null) return { text: 'Type /keep-warm on, off or auto.' }
-    keepWarmMode = mode
-    keepWarmPaused = false
-    await $.store.set('keepWarmMode', mode)
-    if (mode !== 'off') {
-      // Setting it counts as typing: the 3 hours start now.
-      lastTypedAt = await $.clock.now()
-      warmPings = 0
-      await refreshTtl($)
-    }
-    $.ui.invalidate('ui.render')
-
-    return { text: mode === 'off' ? `Keep-warm off (${warmPings} ping${warmPings === 1 ? '' : 's'} sent).` : `Keep-warm ${mode}: pings go ${warmWhen(mode)}, about 3 minutes before the cache goes cold (TTL ${cacheTtl}), and stop after 3 hours without you typing.` }
-  })
-
-  on('command.run', { command: 'handoff' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    if (isHandingOff) return { text: 'Already writing it.' }
-    void $.clock.after(0, () => writeHandoff($))
-
-    return { text: 'Haiku is writing the handoff file…' }
-  })
-
-  on('command.run', { command: 'chat-effort' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    const said = e.args.trim().toLowerCase()
-    if (said === '') return { text: `${effortLine()}. /chat-effort ${CHAT_EFFORT_CHOICES.join('|')}` }
-    const mode = asChatEffort(said, 'auto')
-    if (mode === 'auto' && said !== 'auto') return { text: `Type /chat-effort ${CHAT_EFFORT_CHOICES.join(', ')}.` }
-    chatEffort = mode
-    effortByYou = false
-    effortPick = undefined
-    await $.store.set('chatEffort', mode)
-    $.ui.invalidate('ui.render')
-
-    return {
-      text:
-        mode === 'auto'
-          ? "Chat effort auto: Haiku picks the lead duck's effort for each prompt (one small call; short follow-ups and slash commands keep it)."
-          : mode === 'off'
-            ? "Chat effort off: the app's own effort is used."
-            : `Chat effort pinned to ${mode}.`,
-    }
-  })
-
-  on('command.run', { command: 'throttle' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    const said = e.args.trim().toLowerCase()
-    if (said === '') {
-      await readUsage($)
-      return { text: throttleReport(await $.clock.now()) }
-    }
-    if (said !== 'on' && said !== 'off' && said !== 'boost') return { text: 'Type /throttle on, /throttle off or /throttle boost.' }
-    await readUsage($)
-    const now = await $.clock.now()
-    throttleMode = said
-    boostEnds = said === 'boost' ? boostUntil(throttleNow, usageWindows.five, usageWindows.week, now) : undefined
-    await saveThrottle($)
-    await applyThrottle($)
-    $.ui.invalidate('ui.render')
-
-    return {
-      text:
-        said === 'boost'
-          ? `Throttle boost: off until ${whenAt(boostEnds ?? now, now)} (${throttleNow.weekTight ? 'the weekly reset' : 'the 5-hour reset'}), then back on by itself.`
-          : said === 'off'
-            ? 'Throttle off: helpers and the chat run as chosen (the 95% warning stays).'
-            : 'Throttle on.',
-    }
   })
 
   // A helper waiting for the person's OK: its duck waves and a note goes out, in the lead duck's name.
@@ -4787,71 +6502,49 @@ export const register: Register = (on, options) => {
       const at = await $.clock.now()
       await updateAgents($, list => list.map(a => (a.id === id ? { ...a, asking: { at, text } } : a)))
       const helper = (await read($, agents)).find(a => a.id === id)
-      if (helper !== undefined) notify($, `The lead duck needs your OK for helper ${helper.letter}`, text, 'chirp')
+      askAlerts.set(id, at)
+      if (helper !== undefined) notify($, `The lead duck needs your OK for helper ${helperTag(helper)}`, text, 'chirp')
     }
 
     return next(e)
   })
 
-  on('command.run', { command: 'helpers' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    const choice = asChoice(e.args)
-    if (choice === undefined) {
-      const now = await read($, helperModel)
-      return { text: `Helpers run on ${helperLabel(now)}. Pick one: /helpers haiku, sonnet, opus, or auto (the lead duck picks per helper).` }
-    }
-    await setHelperModel($, choice)
+  // The same, heard a second way: a helper's call the engine puts to the person (or the host) to decide. A hook above
+  // Duckherd's can take PermissionRequest; this one's verdict comes first anyway. Its card says it is waiting, so the
+  // watchdog leaves it be; the person hears only once it has waited ASK_ALERT_MS (a mode's own decider answers sooner) and
+  // PermissionRequest hasn't said so.
+  on('tool.check', async ($, e, next) => {
+    const verdict = await next(e)
+    const id = e.agentId
+    if (id === undefined || verdict.decision !== 'ask' || e.approver === undefined || !tracked.has(id) || (await switchedOff($))) return verdict
+    const input = typeof e.input === 'object' && e.input !== null ? (e.input as Record<string, unknown>) : {}
+    const text = describeCall({ ...input, tool: e.tool }, cwd)
+    const at = await $.clock.now()
+    await updateAgents($, list => list.map(a => (a.id === id && a.asking === undefined ? { ...a, asking: { at, text } } : a)))
+    void $.clock.after(ASK_ALERT_MS, async () => {
+      const helper = (await read($, agents)).find(a => a.id === id)
+      if (helper?.asking?.at !== at || (askAlerts.get(id) ?? -Infinity) >= at) return
+      askAlerts.set(id, at)
+      notify($, `The lead duck needs your OK for helper ${helperTag(helper)}`, text, 'chirp')
+    })
 
-    return { text: choice === 'auto' ? 'The lead duck now picks each helper\'s model.' : `Helpers now run on ${MODEL_NAMES[choice]}.` }
+    return verdict
   })
 
-  on('command.run', { command: 'tell' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    const said = e.args.trim()
-    const all = await read($, agents)
-    const letter = all.map(a => a.letter).filter(name => said.toLowerCase().startsWith(`${name.toLowerCase()} `)).sort((x, y) => y.length - x.length)[0] ?? ''
-    const text = said.slice(letter.length).trim()
-    const known = all.filter(a => a.letter.toLowerCase() === letter.toLowerCase())
-    const helper = known.find(a => a.status === 'running') ?? known[known.length - 1]
-    if (helper === undefined || text === '') return { text: 'Type /tell, the helper\'s name and your message, like /tell Pip check the tests too.' }
-    // Finished: the lead duck takes it instead, so the person needn't type it again.
-    if (helper.status !== 'running') {
-      relay($, `For helper ${helper.letter}, which has finished (its job is quoted below): ${text}`, { asPerson: true, quoted: { job: helper.description } })
+  // The lead duck's free status check that Claude Code's own check doesn't call read-only: a quick look (isCoveredStatusCheck).
+  // On a real call only (a query has no tool_use_id), a Code Mode script's included.
+  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
+    const verdict = await next(e)
+    if (e.agentId !== undefined || e.tool_use_id === undefined || e.isReadOnly === true || verdict.decision === 'deny' || (await switchedOff($))) return verdict
+    const command = String((e.input as { command?: unknown } | null)?.command ?? '')
+    if (!isCoveredStatusCheck(command) || !(await reportsReadOnly($))) return verdict
+    const refused = await takeLook($)
 
-      return { text: `Helper ${helper.letter} has finished, so the lead duck has your message instead.` }
-    }
-
-    return { text: (await tellHelper($, helper, text, true)) ? `Sent to helper ${helper.letter}.` : `The lead duck is passing that to helper ${helper.letter}.` }
+    return refused === undefined ? verdict : { decision: 'deny', reason: refused }
   })
 
-  on('command.run', { command: 'helper-stop' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    const said = e.args.trim().toLowerCase()
-    const all = await read($, agents)
-    const name = all.map(a => a.letter).filter(n => said === n.toLowerCase() || said.startsWith(`${n.toLowerCase()} `)).sort((x, y) => y.length - x.length)[0]
-    if (name === undefined) return { text: "Type /helper-stop and the helper's name, like /helper-stop Pip." }
-    const helper = all.find(a => a.letter === name && a.status === 'running')
-    if (helper === undefined) return { text: `Helper ${name} isn't running.` }
-    if (await stopHelperNow($, helper)) {
-      lastTurns.set(helper.id, { answer: 'Stopped by you.', failed: true })
-      briefEnded(helper.id)
-      relay($, `The person stopped helper ${helper.letter} (its job is quoted below). Decide whether to try it another way, or wait for their word. ${RETRY_HINT}`, { asPerson: true, quoted: { job: helper.description } })
-      return { text: `Stopped helper ${helper.letter}.` }
-    }
-    relay($, `Stop helper ${helper.letter} now with TaskStop (task_id: "${helper.id}"); the person asked. Its job is quoted below.`, { asPerson: true, quoted: { job: helper.description } })
-
-    return { text: `Asking the lead duck to stop helper ${helper.letter}.` }
-  })
-
-  on('command.run', { command: 'learn' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    void $.clock.after(100, () => $.prompt.submit({ text: LEARN_PROMPT }))
-
-    return { text: 'Writing up what we did…' }
-  })
-
-  // The plan tool sits in the prompt's tool list, not behind ToolSearch, so planning is one call. handoff
-  // and lesson, used now and then, stay behind ToolSearch. Helpers have none of the three (LEAD_TOOLS).
+  // The plan tool sits in the prompt's tool list, not behind ToolSearch, so planning is one call. handoff,
+  // used now and then, stays behind ToolSearch. Helpers have neither (LEAD_TOOLS).
   on('tool.describe', { tool: 'mcp__duckherd__plan' }, async ($, e, next) => {
     if (await switchedOff($)) return next(e)
 
@@ -4859,7 +6552,8 @@ export const register: Register = (on, options) => {
   })
 
   // Any helper-name type line a listing still carries (one made while a start dispatched) is left out of what the
-  // model reads (withoutHelperTypes).
+  // model reads (withoutHelperTypes). Claude Code's security plugin sends prompt.attachment past user hooks, so this
+  // runs only where it isn't seated; the types are hidden for good by the agent.offer hook below, which it leaves alone.
   on('prompt.attachment', { type: 'agent_listing_delta' }, async ($, e, next) => {
     if (await switchedOff($)) return next(e)
     const listed = await next(e)
@@ -4872,7 +6566,7 @@ export const register: Register = (on, options) => {
   on('prompt.compose', async ($, e, next) => {
     if (await switchedOff($)) return next(e)
     const composed = await next(e)
-    const text = leadSection(await read($, helperModel), quickLooks)
+    const text = leadSection(await read($, helperModel), quickLooks, leadEditLines)
     leadComposed = true
 
     return { ...composed, sections: [...composed.sections, { id: 'duckherd:mode', text, scope: 'session' as const }] }
@@ -4883,12 +6577,19 @@ export const register: Register = (on, options) => {
   // The first send after the prompt cache went cold is held once with what it costs; Enter again sends it.
   on('prompt.submit', async ($, e, next) => {
     if (await switchedOff($)) return next(e)
+    await wake($)
     const said = e.text.trim()
+    // Claude Code's notice of a helper's end: a wake waiting for it need wait no longer (this prompt carries the notes).
+    if (e.origin.kind === 'task-notification') noticeCame(said)
     // A helper's report about to wake the lead duck from idle while others still work: held a few seconds, so reports
     // that come close together reach it in one turn (one that comes while it works joins that turn).
     if ((e.origin.kind === 'task-notification' || e.origin.kind === 'peer') && e.turnId === undefined && runningHelpers.size > 0) {
       const from = (await read($, agents)).filter(a => a.kind === 'helper' && namesId(said, a.id)).map(a => a.id)
-      if (from.length > 0 && [...runningHelpers].some(id => !from.includes(id))) await $.clock.sleep(REPORT_HOLD_MS, { signal: next.signal }).catch(() => undefined)
+      if (from.length > 0 && [...runningHelpers].some(id => !from.includes(id))) {
+        reportsHeld += 1
+        await $.clock.sleep(REPORT_HOLD_MS, { signal: next.signal }).catch(() => undefined)
+        reportsHeld -= 1
+      }
     }
     if (e.origin.kind === 'composer') {
       const now = await $.clock.now()
@@ -4911,14 +6612,36 @@ export const register: Register = (on, options) => {
     // The main chat's effort for this prompt: one Haiku call at most, before the turn starts.
     await chooseEffort($, e).catch(() => undefined)
     if (e.origin.kind === 'composer' && said !== '' && !said.startsWith('/')) {
-      await update($, looks, () => 0)
+      await freshRequest($)
         }
     if ((e.origin.kind === 'composer' || e.origin.kind === 'sdk' || e.origin.kind === 'bridge') && said !== '' && !said.startsWith('/')) typedAsks.splice(0, typedAsks.length, ...[...typedAsks, said].slice(-3))
     const notes: string[] = []
-    // The lead section, when the system prompt doesn't carry it (leadFallback).
-    if (e.origin.kind === 'composer' || e.origin.kind === 'sdk' || e.origin.kind === 'bridge') {
+    const isLead = (e as { agentId?: unknown }).agentId === undefined
+    // The lead section, when the system prompt doesn't carry it (leadFallback): with the person's prompt; and with any
+    // prompt of the lead duck's (a finish notice, the mod's own) when it hasn't gone yet or a compaction may have taken it.
+    if (e.origin.kind === 'composer' || e.origin.kind === 'sdk' || e.origin.kind === 'bridge' || (isLead && (sectionDue || !leadFellBack))) {
+      if (isLead) sectionDue = false
       const lead = await leadFallback($)
       if (lead !== undefined) notes.push(lead)
+    }
+    // A finish notice reaching the lead duck while session.append is sent past Duckherd: what that hook adds to a report goes
+    // with this prompt instead, and its result is kept as the helper's report. A helper's background test run finishing
+    // settles its result for its "tests pass" check, whoever's prompt it is.
+    if (e.origin.kind === 'task-notification' && said.includes('<task-notification>')) {
+      if (testJobs.size > 0) await noteTestJobDone($, said)
+      // Claude Code's notice that a helper ended, come before Duckherd settled that end (its status was still catching up):
+      // settled now, so the note of an end that wasn't a plain finish goes with this prompt, not a later one.
+      if (isLead) await settleNamed($, said)
+      if (isLead && !reportsHandled.has(`notice:${noticeKey(said)}`)) {
+        const named = (await read($, agents)).filter(a => a.kind === 'helper' && namesId(said, a.id)).map(a => a.id)
+        const back = noticeResult(said)
+        if (named.length === 1 && named[0] !== undefined && back !== undefined) reportCameBack(named[0], back)
+        if (named.length > 0) {
+          markHandled(`notice:${noticeKey(said)}`)
+          const lines = await reportLines($, said, named, true)
+          notes.push(...lines.above.map(t => asContext(t, 'notice')), ...lines.below)
+        }
+      }
     }
     // The lead duck hears of a throttle change once.
     if (throttleLevel !== throttleTold) {
@@ -4937,6 +6660,7 @@ export const register: Register = (on, options) => {
     }
     // And the lead notes that waited for its next turn.
     notes.push(...takeLeadNotes())
+    void saveLeadNotes($)
     if (notes.length === 0) return next(e)
 
     return next({ ...e, context: [...(e.context ?? []), ...notes] })
@@ -4952,9 +6676,13 @@ export const register: Register = (on, options) => {
   })
   })
 
-  // The helper-name types, offered only while an Agent call or a SendMessage dispatches (see `dispatching`).
+  // The helper-name types, offered only while an Agent call or a SendMessage dispatches (see `dispatching`), and a helper's
+  // own type while its turn has ended with it still at work (waiting on its background work): Claude Code resumes it as
+  // that type when the work reports, and a type not offered then leaves it asleep for good.
   on('agent.offer', async ($, e, next) => {
     if (!e.agent.startsWith('duckherd:') || dispatching.size > 0) return next(e)
+    const name = e.agent.slice('duckherd:'.length)
+    if ([...namesInUse].some(([id, n]) => tracked.has(id) && lastTurns.has(id) && (n === name || typeOf(n) === name))) return next(e)
 
     return { isOffered: false }
   })
@@ -4995,6 +6723,16 @@ export const register: Register = (on, options) => {
     const slot = `slot-${++slotCount}`
     startingHelpers.set(slot, String(e.description ?? ''))
     try {
+      // One safety rule: a helper that edits this checkout does not start while another editing helper is running in it.
+      // The check and the record are one step with no await between, so Agent calls made together see each other.
+      // Where it edits is looked up first (a wait); the check and the record that follow are one step.
+      const isEditing = editsFiles(e)
+      const declared = isEditing && e.isolation !== 'worktree' ? await declaredTargets($, e) : []
+      const fallback = isEditing && e.isolation !== 'worktree' ? await targetOf($, cwd || projectRoot) : undefined
+      const run: CheckoutRun = { description: String(e.description ?? ''), isEditing, isIsolated: e.isolation === 'worktree', declared }
+      const verdict = checkoutVerdict(run, activeCheckoutRuns(slot), fallback ?? { path: cwd || projectRoot || '/', repo: false })
+      if (verdict !== undefined) return { deny: verdict }
+      checkoutRuns.set(slot, run)
       // No plan yet: a one-step plan from the helper's job, rather than turning the start back.
       if ((await read($, plan)).length === 0) {
         const job = String(e.description ?? '').trim() || 'The helper\'s job'
@@ -5002,32 +6740,21 @@ export const register: Register = (on, options) => {
         await update($, plan, () => [{ text: job, who: 'helper', state: 'doing' as const }])
         void keepResumable($, await read($, task), await read($, plan))
       }
-      // The model: the call's, else the one its Why line names, else Sonnet (helperModelFor). The Why line is optional,
-      // for the person; an effort word in it that isn't one is left out.
+      // The call goes on exactly as the model made it: auto mode's checker judges the call before a hook's change and
+      // refuses one that changed after ("gave no verdict"), so the lead duck is told to send the model and the effort
+      // itself (text.ts modelsLine) and everything else the mod decides is decided in agent.spawn, after that check. The
+      // one input change left is the usage throttle's: with no effort named, the usual one a step lower.
       const told = whyLine(String(e.prompt ?? ''))
-      // A retry of an ended helper: its kept brief and work go with it (one retry each), and it runs on the same model
-      // unless this call names another.
-      const redo = briefOf(String(e.description ?? ''), String(e.prompt ?? ''))
-      if (redo !== undefined) {
-        keptBriefs.delete(redo[0])
-        void saveBriefs($)
+      let lowered: Effort | undefined
+      if (e.effort === undefined && throttleLevel >= 1 && (await read($, helperModel)) === 'auto') {
+        const usual = (EFFORTS.find(x => x === told?.effort) ?? EFFORT_BY_MODEL[helperModelFor('auto', askedModel(typeof e.model === 'string' ? e.model : undefined) ?? told?.model)]) as Effort
+        lowered = throttledEffort({ level: throttleLevel, effort: usual, explicit: false, forced: false })
       }
-      const asked = askedModel(typeof e.model === 'string' ? e.model : undefined) ?? askedModel(told?.model) ?? askedModel(redo?.[1].model)
-      const toldEffort = EFFORTS.find(x => x === told?.effort)
-      // Effort by the job: the call's own effort parameter wins, then the one in the Why line, then the model's
-      // usual one (haiku low, sonnet medium, opus high). Kept by its title for the card, as agent.spawn has no
-      // effort. Under the usage throttle that usual or Why-line effort goes a step lower; the call's own effort
-      // and a model the person forced with /helpers stay as they are.
-      const pick = await read($, helperModel)
-      const effort = throttledEffort({
-        level: throttleLevel,
-        effort: (e.effort ?? toldEffort ?? EFFORT_BY_MODEL[helperModelFor(pick, asked)]) as Effort,
-        explicit: e.effort !== undefined,
-        forced: pick !== 'auto',
-      })
-      effortAsked.set(String(e.description ?? ''), effort)
+      // Kept by its title for the card, as agent.spawn has no effort: the one the call named, or the throttle's.
+      const shown = EFFORTS.find(x => x === e.effort) ?? lowered
+      if (shown !== undefined) effortAsked.set(String(e.description ?? ''), shown)
 
-      return await next({ ...e, effort, ...(asked !== undefined ? { model: asked } : {}), ...(redo !== undefined ? { prompt: retryPrompt(String(e.prompt ?? ''), redo[1]) } : {}) })
+      return await next(lowered !== undefined ? ({ ...e, effort: lowered } as typeof e) : e)
     } finally {
       startingHelpers.delete(slot)
     }
@@ -5061,71 +6788,126 @@ export const register: Register = (on, options) => {
   })
 
   on('agent.spawn', async ($, e, next) => {
-    // Claude Code took the offered types before this: the helper about to start lists none.
-    if (typeof e.tool_use_id === 'string') dispatching.delete(e.tool_use_id)
-    if (await switchedOff($)) return next(e)
-    if (e.subagentType === 'fork') return next(e)
+    // While this runs, a helper Claude Code lists or its Agent call names isn't taken up by any other way (adoptHelper).
+    spawnsInFlight += 1
+    void wake($)
+    try {
+      // Claude Code took the offered types before this: the helper about to start lists none.
+      if (typeof e.tool_use_id === 'string') dispatching.delete(e.tool_use_id)
+      if (await switchedOff($)) return next(e)
+      if (e.subagentType === 'fork') return next(e)
+      // A run that resumes a helper (a follow-up message, or its background work waking it) runs as it was: no name, type or
+      // model to give it (a change is ignored, and said so). Its card goes back to running.
+      const resuming = (e as { resume?: { agentId?: unknown } }).resume
+      if (resuming !== undefined) {
+        const started = await next(e)
+        const id = started.agentId ?? (typeof resuming.agentId === 'string' ? resuming.agentId : undefined)
+        const card = id === undefined ? undefined : (await read($, agents)).find(a => a.id === id && a.kind === 'helper')
+        if (id !== undefined && card !== undefined) await resumeCard($, id, card)
 
-    const model = helperModelFor(await read($, helperModel), e.model)
-    const effort = effortAsked.get(e.description)
-    effortAsked.delete(e.description)
-    // The lead duck's "Why sonnet: …" first line is for the person; the helper gets the task alone.
-    const said = whyLine(e.prompt)
-    const why = said?.why
-    // Its name comes first, so the helper can start as its own type and Claude Code's agent list shows
-    // it. The count only gives it its colour (and, with every name at work, its letters).
-    const at = await $.clock.now()
-    const isGeneral = e.subagentType === 'general-purpose' || e.subagentType.startsWith('duckherd:')
-    const ticket = `spawn-${at}-${Math.random()}`
-    const named = isGeneral ? takeName(ticket) : undefined
-    const n = (await update($, letters, x => (x ?? 0) + 1)) - 1
-    const letter = named ?? letterFor(n)
-    const subagentType = named !== undefined ? `duckherd:${named}` : isGeneral ? 'general-purpose' : e.subagentType
-    const started = await next({ ...e, model, subagentType, ...(said !== undefined ? { prompt: e.prompt.split('\n').slice(1).join('\n').trim() } : {}) })
-    if (started.agentId === undefined) {
-      // Nothing started: the name goes back, and the count unless another helper took the next one.
-      namesInUse.delete(ticket)
-      await update($, letters, x => (x === n + 1 ? n : x))
+        return started
+      }
+
+      const effort = effortAsked.get(e.description)
+      effortAsked.delete(e.description)
+      // The lead duck's "Why sonnet: …" first line is for the person; the helper gets the task alone.
+      const said = whyLine(e.prompt)
+      const why = said?.why
+      // A retry of an ended helper: its kept brief and work go with it (one retry each), and it runs on the same model
+      // unless this call names another.
+      const redo = e.parentAgentId === undefined ? briefOf(e.description, e.prompt) : undefined
+      if (redo !== undefined) {
+        keptBriefs.delete(redo[0])
+        void saveBriefs($)
+      }
+      // The model: the call's, else the one its Why line names, else the retried helper's, else Sonnet (helperModelFor).
+      const model = helperModelFor(await read($, helperModel), askedModel(e.model) ?? askedModel(said?.model) ?? askedModel(redo?.[1].model))
+      const told = said !== undefined ? e.prompt.split('\n').slice(1).join('\n').trim() : e.prompt
+      const prompt = redo !== undefined ? retryPrompt(told, redo[1]) : told
+      // Its name comes first, so the helper can start as its own type and Claude Code's agent list shows
+      // it. The count only gives it its colour (and, with every name at work, its letters).
+      const at = await $.clock.now()
+      const isGeneral = e.subagentType === 'general-purpose' || e.subagentType.startsWith('duckherd:')
+      const ticket = `spawn-${at}-${Math.random()}`
+      const named = isGeneral ? takeName(ticket) : undefined
+      const n = (await update($, letters, x => (x ?? 0) + 1)) - 1
+      const letter = named ?? letterFor(n)
+      const subagentType = named !== undefined ? `duckherd:${named}` : isGeneral ? 'general-purpose' : e.subagentType
+      const started = await next({ ...e, model, subagentType, ...(prompt !== e.prompt ? { prompt } : {}) })
+      if (started.agentId === undefined) {
+        // Nothing started: the name goes back, and the count unless another helper took the next one.
+        namesInUse.delete(ticket)
+        await update($, letters, x => (x === n + 1 ? n : x))
+        return started
+      }
+
+      const id = started.agentId
+      // A helper that is resumed (a message to a finished one) starts again under the id it had: its card goes back to running,
+      // not a second card with the same id, and the name and letter just taken are given back.
+      // A card made for it from its Agent call's answer while this hook waited (adoptHelper): the same helper, so its card
+      // takes the name it runs as (Claude Code wakes it as that type), and what this start knows.
+      if (adopted.delete(id)) {
+        namesInUse.delete(ticket)
+        const was = namesInUse.get(id)
+        if (named !== undefined) namesInUse.set(id, named)
+        if (was !== undefined && was !== named) namesFreed.set(was, at)
+        await updateAgents($, list => list.map(a => (a.id === id ? { ...a, letter, color: helperColor(n, named ?? letter, id, started.model), model: started.model, ...(effort !== undefined ? { effort } : {}), ...(why !== undefined && why !== '' ? { why: clipText(why, 80) } : {}) } : a)))
+        if (e.parentAgentId === undefined && typeof e.tool_use_id === 'string' && e.tool_use_id !== '') helperOfCall.set(e.tool_use_id, id)
+
+        return started
+      }
+      const resumedCard = (await read($, agents)).find(a => a.id === id && a.kind === 'helper')
+      if (resumedCard !== undefined) {
+        namesInUse.delete(ticket)
+        await update($, letters, x => (x === n + 1 ? n : x))
+        await resumeCard($, id, resumedCard)
+
+        return started
+      }
+      if (named !== undefined) {
+        namesInUse.delete(ticket)
+        namesInUse.set(id, named)
+      }
+      const forTask = (await read($, task))?.replace(/\s*\(branch [^)]+\)\s*$/i, '').trim()
+      const view: AgentView = {
+        ...(forTask ? { task: forTask } : {}),
+        id,
+        letter,
+        color: helperColor(n, named ?? letter, id, started.model),
+        kind: 'helper',
+        description: e.description,
+        status: 'running',
+        startedAt: at,
+        steps: [],
+        model: started.model,
+        ...(effort !== undefined ? { effort } : {}),
+        ...(why !== undefined && why !== '' ? { why: clipText(why, 80) } : {}),
+        ...(e.parentAgentId !== undefined ? { parent: e.parentAgentId } : {}),
+      }
+      // Its Agent call, for its report coming back as that call's result.
+      if (e.parentAgentId === undefined && typeof e.tool_use_id === 'string' && e.tool_use_id !== '') helperOfCall.set(e.tool_use_id, id)
+      tracked.add(id)
+      runningHelpers.add(id)
+      void keepAwakeSync($)
+      // Counted as running now, so its Agent call's slot is free (a helper the call waits on would count twice).
+      const slot = [...startingHelpers].find(([, description]) => description === e.description)?.[0]
+      // The shared-checkout record of that call now belongs to the helper that runs.
+      const checkoutRun = checkoutRuns.get(slot ?? '')
+      if (checkoutRun !== undefined) checkoutRun.helper = id
+      if (checkoutRun !== undefined && slot !== undefined) checkoutRunOf.set(id, [slot, checkoutRun])
+      if (slot !== undefined) startingHelpers.delete(slot)
+      await updateAgents($, list => [...list, view])
+      await rememberHelperId($, id, at)
+      if (e.parentAgentId === undefined) {
+        keptBriefs.set(id, { description: e.description, prompt: clipBlock(redactSecrets(prompt), BRIEF_CHARS), model: started.model, ...(effort !== undefined ? { effort } : {}), status: 'running', at })
+        void saveBriefs($)
+        await stepStarted($, id, e.description)
+      }
+
       return started
+    } finally {
+      spawnsInFlight -= 1
     }
-
-    const id = started.agentId
-    if (named !== undefined) {
-      namesInUse.delete(ticket)
-      namesInUse.set(id, named)
-    }
-    const forTask = (await read($, task))?.replace(/\s*\(branch [^)]+\)\s*$/i, '').trim()
-    const view: AgentView = {
-      ...(forTask ? { task: forTask } : {}),
-      id,
-      letter,
-      color: HELPER_COLORS[n % HELPER_COLORS.length] ?? '#4FB6A8',
-      kind: 'helper',
-      description: e.description,
-      status: 'running',
-      startedAt: at,
-      steps: [],
-      model: started.model,
-      ...(effort !== undefined ? { effort } : {}),
-      ...(why !== undefined && why !== '' ? { why: clipText(why, 80) } : {}),
-      ...(e.parentAgentId !== undefined ? { parent: e.parentAgentId } : {}),
-    }
-    // Its Agent call, for its report coming back as that call's result.
-    if (e.parentAgentId === undefined && typeof e.tool_use_id === 'string' && e.tool_use_id !== '') helperOfCall.set(e.tool_use_id, id)
-    tracked.add(id)
-    runningHelpers.add(id)
-    // Counted as running now, so its Agent call's slot is free (a helper the call waits on would count twice).
-    const slot = [...startingHelpers].find(([, description]) => description === e.description)?.[0]
-    if (slot !== undefined) startingHelpers.delete(slot)
-    await updateAgents($, list => [...list, view])
-    await rememberHelperId($, id, at)
-    if (e.parentAgentId === undefined) {
-      keptBriefs.set(id, { description: e.description, prompt: clipBlock(redactSecrets(said !== undefined ? e.prompt.split('\n').slice(1).join('\n') : e.prompt), BRIEF_CHARS), model: started.model, ...(effort !== undefined ? { effort } : {}), status: 'running', at })
-      void saveBriefs($)
-      await stepStarted($, id, e.description)
-    }
-
-    return started
   })
 
   // ------------------------------------------------------------ watching helpers
@@ -5138,7 +6920,8 @@ export const register: Register = (on, options) => {
     const call = e as unknown as { tool: string; [argument: string]: unknown }
 
     if (loop === undefined) {
-      const refused = await leadHands($, String(e.tool), call)
+      const charges: EditCharge[] = []
+      const refused = await leadHands($, String(e.tool), call, charges)
       if (refused === undefined) {
         leadNow = describeCall(call, cwd)
         $.ui.invalidate('ui.render')
@@ -5148,24 +6931,89 @@ export const register: Register = (on, options) => {
       // The lead duck's own edit, while helpers run: theirs take the file as it was first, and note it.
       const leadFile = editedPath(String(e.tool), call)
       if (leadFile !== undefined && runningHelpers.size > 0) await takeBaselines($, leadFile)
-      const answered = await next(e)
+      // The lead duck stopping a helper itself: its end needs no note.
+      const stopping = String(e.tool) === 'TaskStop' ? String(call.task_id ?? call.shell_id ?? '') : ''
+      if (stopping !== '' && tracked.has(stopping)) stoppedByLead.add(stopping)
+      // Followed while in flight, for a turn an Esc ends with it (leadCallDone): its answer, or its signal aborting.
+      const callId = e.tool_use_id ?? `call-${at}-${leadCalls.size}`
+      leadCalls.add(callId)
+      const onCut = () => leadCallDone($, callId)
+      next.signal.addEventListener('abort', onCut, { once: true })
+      let answered: Awaited<ReturnType<typeof next>>
+      try {
+        answered = await next(e)
+      } catch (error) {
+        leadCalls.delete(callId)
+        await refundEdit($, charges)
+        throw error
+      } finally {
+        next.signal.removeEventListener('abort', onCut)
+      }
+      leadCallDone($, callId, next.signal.aborted || /interrupted by user/i.test(`${answered.text ?? ''} ${resultText(answered.result)}`))
+      if (String(e.tool) === 'Bash' && MAKES_REPO.test(String(call.command ?? ''))) plainCache.clear()
+      // An edit that failed, or that a hook further down refused, used none of its lines.
+      if (charges.length > 0 && (answered.deny !== undefined || answered.isError === true)) await refundEdit($, charges)
+      if (stopping !== '' && (answered.deny !== undefined || answered.isError === true)) stoppedByLead.delete(stopping)
+      // What goes with this result besides the lead notes: what session.append would have added, when it can't.
+      const extra: string[] = []
+      // A foreground helper's report comes back as its Agent call's result: kept, should its turn's end not reach the mod.
+      if (String(e.tool) === 'Agent' && answered.deny === undefined && answered.isError !== true) {
+        const back = agentReport(answered.result)
+        // A helper whose start never reached the mod (a hook above taking agent.spawn): followed from here, by the id its
+        // call answers with. Not while an agent.spawn of Duckherd's is still under way (that one makes its card): looked
+        // at again a moment later.
+        const record = (typeof answered.result === 'object' && answered.result !== null ? answered.result : {}) as { agentId?: unknown; status?: unknown }
+        if (typeof record.agentId === 'string' && (record.status === 'async_launched' || record.status === 'completed')) {
+          const found = { id: record.agentId, description: String(call.description ?? ''), prompt: String(call.prompt ?? ''), toolUseId: e.tool_use_id }
+          const adopt = async () => {
+            await adoptHelper($, found)
+            if (back !== undefined) reportCameBack(found.id, back.text)
+          }
+          if (spawnsInFlight === 0) await adopt()
+          else void $.clock.after(ADOPT_WAIT_MS, () => (spawnsInFlight === 0 ? adopt() : undefined))
+        }
+        const helper = back?.agentId ?? helperOfCall.get(e.tool_use_id)
+        if (back !== undefined && helper !== undefined) reportCameBack(helper, back.text)
+        if (back !== undefined) {
+          markHandled(`call:${e.tool_use_id}`)
+          const lines = await reportLines($, back.text, helper === undefined ? [] : [helper], true)
+          extra.push(...lines.above.map(t => asContext(t, 'result')), ...lines.below)
+        }
+      }
       if (runningHelpers.size > 0 && answered.deny === undefined && answered.isError !== true) await noteEdit($, '', leadFile, String(e.tool) === 'Bash' ? answered.result : undefined)
       if (String(e.tool) === 'Bash') noteCommit('You', String(call.command ?? ''), answered.deny === undefined && answered.isError !== true)
+      // The lead section, gone from the conversation with a compaction mid-turn (no prompt to carry it).
+      if (sectionDue && answered.deny === undefined) {
+        sectionDue = false
+        const lead = await leadFallback($)
+        if (lead !== undefined) extra.push(lead)
+      }
       // Lead notes waiting for its next turn ride on this result, as a PostToolUse hook's added context would.
-      if (leadNotes.size === 0 || answered.deny !== undefined) return answered
+      if ((leadNotes.size === 0 && extra.length === 0) || answered.deny !== undefined) return answered
 
-      return { ...answered, context: [...(answered.context ?? []), ...takeLeadNotes()] } as typeof answered
+      const context = [...(answered.context ?? []), ...extra, ...takeLeadNotes()]
+      void saveLeadNotes($)
+
+      return { ...answered, context } as typeof answered
     }
     // A helper marked finished that is at work again (it was waiting on background work when its
     // turn ended): followed again, as running.
     const again = tracked.has(loop) ? undefined : (await read($, agents)).find(a => a.id === loop && a.kind === 'helper')
     if (again !== undefined) {
-      tracked.add(loop)
-      runningHelpers.add(loop)
-      if (NAMES.includes(again.letter)) namesInUse.set(loop, again.letter)
       await updateAgents($, list => list.map(a => (a.id === loop ? { ...a, status: 'running' as const, endedAt: undefined, background: undefined } : a)))
+      await retrack($, loop, again)
     }
-    if (!tracked.has(loop)) return next(e)
+    if (!tracked.has(loop)) {
+      // Not followed yet: what it changes is kept for when it is (adoptHelper), not lost.
+      const ran = await next(e)
+      if (ran.deny === undefined && ran.isError !== true) {
+        const changed = editCounts(String(e.tool), call)
+        const touched = [...(changed !== undefined ? [changed] : []), ...(String(e.tool) === 'Bash' ? shellEdits(ran.result) : [])].filter(t => !isScratch(absPath(t.path)))
+        if (touched.length > 0) keepUntrackedEdits(loop, touched)
+      }
+
+      return ran
+    }
 
     if (String(e.tool) === 'SubagentHandback' && !trimAsked.has(loop)) {
       const report = Object.entries(call).filter(([name, value]) => name !== 'tool' && name !== 'tool_use_id' && typeof value === 'string').map(([, value]) => String(value)).sort((a, b) => b.length - a.length)[0] ?? ''
@@ -5202,6 +7050,7 @@ export const register: Register = (on, options) => {
       wrote.set(p, await fileText($, p))
     }
     const ran = await next(e)
+    if (MAKES_REPO.test(command)) plainCache.clear()
     if (simsBefore !== undefined) void noteSims($, loop, command, simsBefore)
     noteLeftBehind(loop, String(e.tool), ran, command, at)
     // A test browser it drives: noted by pid, so only those are ever swept up later.
@@ -5228,12 +7077,15 @@ export const register: Register = (on, options) => {
     const shelled = shellEdited ? shellEdits(ran.result).filter(t => !written.some(w => w.path === absPath(t.path))) : []
     const touched = [...(changed !== undefined ? [changed] : []), ...shelled, ...written].filter(t => !isScratch(absPath(t.path)))
     if (touched.length > 0) lastEdits.set(loop, order)
+    for (const t of touched) await noteEditedCheckout($, loop, absPath(t.path))
     for (const w of written) await noteEdit($, loop, w.path)
     if (changed !== undefined || shellEdited) await noteEdit($, loop, changed === undefined ? undefined : absPath(changed.path), shellEdited ? ran.result : undefined)
     if (changed !== undefined && !isScratch(absPath(changed.path))) {
       const name = (await read($, agents)).find(a => a.id === loop)?.letter ?? 'a helper'
+      // Shared at once when the file is new to it; the 20 s beat carries the rest.
+      const isNew = !editing.has(`${loop}|${changed.path}`)
       editing.set(`${loop}|${changed.path}`, { path: changed.path, helper: name, at: at2 })
-      void shareEditing($)
+      if (isNew) void shareEditing($)
     }
     gatherStep($, list =>
       list.map(a => {
@@ -5250,7 +7102,7 @@ export const register: Register = (on, options) => {
       keptBriefs.set(loop, { ...brief, files: sofar.join('\n') })
       void saveBriefs($)
     }
-    if (COMMIT_COMMAND.test(command)) noteCommit(`Helper ${(await read($, agents)).find(a => a.id === loop)?.letter ?? ''}`, command, !refused && !failed)
+    if (COMMIT_COMMAND.test(command)) noteCommit(`Helper ${helperOf((await read($, agents)).find(a => a.id === loop))}`, command, !refused && !failed)
 
     return ran
   })
@@ -5259,7 +7111,11 @@ export const register: Register = (on, options) => {
   // The lead duck closing (exit, /clear): its helpers' background work, test browser and simulators
   // stop with it, not left to run on.
   on('session.end', async ($, e, next) => {
+    awakeEnded = true
+    stopAwake()
     if ((await onDesktop($)) || (leadOff && !startedUp)) return next(e)
+    // The figures waiting for their next write are kept now.
+    await flushSpend($).catch(() => undefined)
     await removeDashboard($).catch(() => undefined)
     await cleanUpOnClose($).catch(() => undefined)
 
@@ -5274,8 +7130,14 @@ export const register: Register = (on, options) => {
     const resumed = e.agentId === undefined ? undefined : (await read($, agents)).find(a => a.id === e.agentId && a.status !== 'running')
     if (resumed !== undefined) liveAfterFinish.add(resumed.id)
     usableNames = new Set(registeredNames)
+    if (e.agentId === undefined) {
+      leadTurnStarts += 1
+      leadEndedEarly = false
+      leadCalls.clear()
+    }
     leadSince = await $.clock.now()
     leadNow = undefined
+    void keepAwakeSync($)
     // The lead duck's request starts out on the task in hand, until it names another.
     if (e.agentId === undefined) leadRequest = { name: taskTitle(await read($, task)), spend: emptySpend() }
     $.ui.invalidate('ui.render')
@@ -5285,31 +7147,34 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     if (await switchedOff($)) return next(e)
-    const done = await next(e)
     const id = e.agentId
+    // A helper's turn: its end and its words are noted before the hooks beneath run, so a slow one there can't make the end
+    // look missed to Claude Code's list or SubagentStop, and its report isn't lost.
+    if (id !== undefined) {
+      turnEndAt.set(id, await $.clock.now())
+      if (tracked.has(id)) {
+        turnEnding.add(id)
+        // One the mod stopped keeps the reason it was stopped.
+        if (stuckChecks.get(id)?.isStopped !== true || !lastTurns.has(id)) lastTurns.set(id, { answer: e.answer, failed: e.reason === 'error' || e.reason === 'refusal' || e.isAborted })
+      }
+    }
+    let done: Awaited<ReturnType<typeof next>>
+    try {
+      done = await next(e)
+    } finally {
+      if (id !== undefined) turnEnding.delete(id)
+    }
     if (id === undefined) {
-      // Its turn counts toward the time of the task it ended on.
-      const turnEnd = await $.clock.now()
-      if (leadSince !== undefined) await countSpan($, taskTitle(await read($, task)), [leadSince, turnEnd])
-      leadRequest = undefined
-      leadSince = undefined
-      leadNow = undefined
-      // The plan done: the next task lined up starts.
-      const planNow = await read($, plan)
-      if (planNow.length > 0 && planNow.every(p => p.state === 'done') && (await read($, queue)).length > 0) void $.clock.after(FINISH_MS, () => startNext($))
-      contextTokens = (await $.session.usage().catch(() => undefined))?.context.tokens ?? contextTokens
-      if (e.answer.trim() !== '') lastReply = e.answer.slice(-2000)
-      // The prompt cache's clock starts again with every model call of the lead duck's.
-      cacheLastTurnAt = await $.clock.now()
-      void $.store.set(`cacheLast:${ownSessionId}`, cacheLastTurnAt).catch(() => undefined)
-      $.ui.invalidate('ui.render')
-      // The lead duck's own turn: worth a notification when it ran long enough to have stepped away.
-      if (!e.isAborted && e.durationMs >= 30000) notify($, 'Duckherd · over to you', firstSentence(e.answer) || 'It finished and is waiting for you.')
+      // Its end already taken for heard from its last request (this hook was late): not ended twice.
+      if (leadEndedEarly && leadSince === undefined) leadEndedEarly = false
+      else await leadTurnEnded($, { answer: e.answer, isAborted: e.isAborted, durationMs: e.durationMs })
+    }
+    // The late turn's end of one already settled (its end found from the list): its words are kept, should none have been.
+    if (id !== undefined && !tracked.has(id) && endUndo.has(id) && e.answer.trim() !== '') {
+      await updateAgents($, list => list.map(a => (a.id === id && a.status !== 'running' && (a.report ?? '').trim() === '' ? { ...a, result: firstSentence(e.answer), report: clipBlock(e.answer, 12000) } : a)))
     }
     if (id === undefined || !tracked.has(id)) return done
 
-    // One the mod stopped keeps the reason it was stopped.
-    if (stuckChecks.get(id)?.isStopped !== true || !lastTurns.has(id)) lastTurns.set(id, { answer: e.answer, failed: e.reason === 'error' || e.reason === 'refusal' || e.isAborted })
     // Its report waits for this (session.append), so its notes go to the lead duck with it.
     const settling = settleHelper($, id)
     finishing.set(id, settling)
@@ -5322,32 +7187,81 @@ export const register: Register = (on, options) => {
     return done
   })
 
+  // A helper's end, heard a second way: SubagentStop runs in its own chain, so a hook above Duckherd that takes turn.complete
+  // and doesn't pass it on still leaves this. Its turn's end usually comes with it; when none came within a few seconds,
+  // the helper is settled from here (and the lead duck hears its end was missed).
+  // Claude Code's own word on how it ended decides: one it doesn't list as over (waiting on its background work, still
+  // listed at work, or the list failing) is left to the sweep, which has its last words now.
+  on('classic.SubagentStop', async ($, e, next) => {
+    const done = await next(e)
+    const id = typeof e.agent_id === 'string' ? e.agent_id : ''
+    if (id === '' || !tracked.has(id) || (await switchedOff($))) return done
+    const at = await $.clock.now()
+    const said = typeof e.last_assistant_message === 'string' ? e.last_assistant_message : ''
+    if (said.trim() !== '') lastSaid.set(id, said)
+    void $.clock.after(STOP_GRACE_MS, async () => {
+      const isSettling = () => !tracked.has(id) || finishing.has(id) || ending.has(id) || turnEnding.has(id) || (turnEndAt.get(id) ?? -Infinity) >= at - STOP_GRACE_MS
+      if (isSettling()) return
+      const status = await $.agent
+        .list()
+        .then(list => list.find(x => x.id === id)?.status)
+        .catch(() => undefined)
+      if ((status !== 'completed' && status !== 'failed' && status !== 'killed') || isSettling()) return
+      endMissed.add(id)
+      if (!lastTurns.has(id)) lastTurns.set(id, { answer: said, failed: status !== 'completed' })
+      const settling = finishHelper($, id)
+      finishing.set(id, settling)
+      try {
+        await settling
+      } finally {
+        if (finishing.get(id) === settling) finishing.delete(id)
+      }
+    })
+
+    return done
+  })
+
   // ------------------------------------------------------------ compaction and effort
 
-  // Haiku 5.5 writes the summary when the chat compacts (the person's /compact, the engine at its limit, the panel's
-  // button), told what the lead duck knows: the task and its plan. If it fails, Claude Code's own compaction runs.
+  // Haiku 5.5 writes the summary only when the person asked for it: /duckherd compact or the panel's button (the typed
+  // /compact and the engine's own compaction at its limit run as plain Claude Code), told what the lead duck knows: the task and its plan. If it fails, Claude Code's own compaction runs.
   on('session.compact', async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    if (e.agentId !== undefined) return next(e)
-    // A summary computed ahead of time would be written by the chat's model and then not used.
-    if (e.trigger === 'precompute') return { skip: 'the lead duck compacts with Haiku when it is time' }
-    const rows = Array.isArray(e.messages) && e.messages.length > 0 ? e.messages : await $.session.messages().catch(() => [])
-    // The helpers at work and the steps not done, carried word for word in Haiku's summary, or handed to the
-    // chat's own compaction to keep.
-    const carry = carryBlock((await read($, agents)).filter(a => a.status === 'running').map(a => ({ letter: a.letter, model: a.model === undefined ? undefined : modelOf(a.model).name, description: a.description })), await read($, plan))
-    let written: string | undefined
-    try {
-      written = await haikuSummary($, rows, e.instructions)
-    } catch {
-      written = undefined
-    }
-    if (written === undefined) {
-      toast($, "Haiku couldn't write the summary; the chat's own model compacts instead.")
-      if (carry === '') return next(e)
-      return next({ ...e, instructions: `${e.instructions?.trim() ? `${e.instructions.trim()}\n\n` : ''}Keep this block in the summary as written:\n${carry}` })
-    }
+    // A compaction of the lead duck's mid-turn holds its next request: no end of its turn is taken from the wait.
+    const isLeadCompaction = e.agentId === undefined && e.trigger !== 'precompute'
+    if (isLeadCompaction) leadCompacting += 1
+    const compact = async () => {
+      // The lead duck's conversation compacted: a lead section that went with a prompt goes again (leadFallback).
+      if (e.agentId === undefined && e.trigger !== 'precompute') sectionDue = true
+      if (!haikuCompactAsked) return next(e)
+      if (await switchedOff($)) return next(e)
+      if (e.agentId !== undefined) return next(e)
+      // A summary computed ahead of time would be written by the chat's model and then not used.
+      if (e.trigger === 'precompute') return { skip: 'the lead duck compacts with Haiku when it is time' }
+      const rows = Array.isArray(e.messages) && e.messages.length > 0 ? e.messages : await $.session.messages().catch(() => [])
+      // The helpers at work and the steps not done, carried word for word in Haiku's summary, or handed to the
+      // chat's own compaction to keep.
+      const carry = carryBlock((await read($, agents)).filter(a => a.status === 'running').map(a => ({ letter: a.letter, model: a.model === undefined ? undefined : modelOf(a.model).name, description: a.description })), await read($, plan))
+      let written: string | undefined
+      try {
+        written = await haikuSummary($, rows, e.instructions)
+      } catch {
+        written = undefined
+      }
+      if (written === undefined) {
+        toast($, "Haiku couldn't write the summary; the chat's own model compacts instead.")
+        if (carry === '') return next(e)
+        return next({ ...e, instructions: `${e.instructions?.trim() ? `${e.instructions.trim()}\n\n` : ''}Keep this block in the summary as written:\n${carry}` })
+      }
 
-    return { messages: [summaryMessage(written, carry)] }
+      haikuWrote = true
+
+      return { messages: [summaryMessage(written, carry)] }
+    }
+    try {
+      return await compact()
+    } finally {
+      if (isLeadCompaction) leadCompacting -= 1
+    }
   })
 
   // The main chat's effort: the judge's pick (or the pin) goes out on the main session's requests. Helpers' requests
@@ -5361,6 +7275,23 @@ export const register: Register = (on, options) => {
 
       return answered
     }
+    // Its turn at work, should its start not have reached the mod (a hook above taking turn.start). A new request: every
+    // call before it has answered.
+    leadSteps += 1
+    leadCalls.clear()
+    if (leadSince === undefined) {
+      leadSince = await $.clock.now()
+      leadEndedEarly = false
+      void keepAwakeSync($)
+      $.ui.invalidate('ui.render')
+    }
+    // Fewer messages than its last request had: the conversation was compacted, so a lead section that went with a prompt
+    // (leadFallback) may be gone from it; it goes again with its next tool result or prompt.
+    const count = (e as { messageCount?: unknown }).messageCount
+    if (typeof count === 'number') {
+      if (leadMessages !== undefined && count < leadMessages) sectionDue = true
+      leadMessages = count
+    }
     if (appEffortModel !== e.model) {
       // A different model has its own default effort: not the person's doing.
       appEffortModel = e.model
@@ -5371,7 +7302,7 @@ export const register: Register = (on, options) => {
         chatEffort = e.effort as Effort
         effortByYou = true
         $.ui.invalidate('ui.render')
-        toast($, `Chat effort pinned to ${e.effort} (you set it). /chat-effort auto hands it back.`)
+        toast($, `Chat effort pinned to ${e.effort} (you set it). chatEffort in /config hands it back.`)
       }
       appEffortSeen = e.effort
     }
@@ -5383,8 +7314,16 @@ export const register: Register = (on, options) => {
       $.ui.invalidate('ui.render')
     }
 
-    const answered = yield* next(effort === undefined ? e : { ...e, effort })
+    leadRequesting += 1
+    let answered: TurnStepResult
+    try {
+      answered = yield* next(effort === undefined ? e : { ...e, effort })
+    } finally {
+      leadRequesting -= 1
+    }
     await countRequest($, undefined, answered.usage)
+    // A request asking for no tool is its turn's last: its end is taken from here should turn.complete not come.
+    if ((answered?.toolUses?.length ?? 0) === 0) leadEndFallback($, typeof answered?.answer === 'string' ? answered.answer : '', answered?.stopReason === null)
 
     return answered
   })
@@ -5402,12 +7341,21 @@ export const register: Register = (on, options) => {
         state: (['todo', 'doing', 'done'].includes(String(s.state)) ? s.state : 'todo') as PlanStep['state'],
         ...(typeof s.note === 'string' && s.note.trim() !== '' ? { note: clipText(stripControl(s.note).trim().replace(/\s+/g, ' '), 160) } : {}),
       }))
-      .slice(0, 10)
+      .slice(0, PLAN_STEPS)
+    const prevTask = await read($, task)
     if (typeof e.task === 'string' && e.task.trim() !== '') {
       const named = e.task.trim()
       await update($, task, () => named)
     }
-    await setPlan($, steps)
+    // Each helper at work stays tied to the step it runs, as the lead duck rewords, reorders or marks steps; a step it
+    // marks doing itself takes the helper it is for.
+    const prev = await read($, plan)
+    await (stepChain = stepChain.then(async () => {
+      const earlier = planMemory.earlier
+      await setPlan($, steps, prevTask)
+      await relinkNow($, prev, planMemory.earlier !== earlier)
+    }).catch(() => undefined))
+    orphanSeen.clear()
 
     return { result: 'The plan is showing in the person\'s panel.' }
   })
@@ -5437,22 +7385,6 @@ export const register: Register = (on, options) => {
     return { result: 'Saved as a draft in the Sessions tab. The person will read it and send it.' }
   })
 
-  on('tool.call', { tool: 'mcp__duckherd__lesson' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    const what = typeof e.what === 'string' ? e.what.trim() : ''
-    const lessons = asLessons(e.lessons)
-    if (what === '' && lessons.length === 0) return { deny: 'Give the plain-English explanation and at least one lesson.' }
-    const from = typeof e.from === 'string' && e.from.trim() !== '' ? e.from.trim() : `task: ${(await read($, task)) ?? 'this task'}`
-    try {
-      await saveLessons($, what, lessons, clipText(from, 60))
-    } catch (err) {
-      return { deny: `Couldn't save it: ${message(err)}` }
-    }
-    toast($, `Saved ${lessons.length} lesson${lessons.length === 1 ? '' : 's'} to your learning log`)
-
-    return { result: 'Saved; it shows as a card, so don\'t repeat it.' }
-  })
-
   // ------------------------------------------------------------ replies from other sessions
 
   on('session.receive', async ($, e, next) => {
@@ -5468,6 +7400,40 @@ export const register: Register = (on, options) => {
     }
 
     return next(e)
+  })
+
+  // The echo of `/duckherd <task>` in the conversation carries the task's words, and the lead duck reads them at once: a task
+  // lined up behind another would be started early (or answered "already done" later). The echo of a lined-up task says so
+  // instead; the task itself reaches the lead duck when it starts.
+  on('session.append', { door: 'command' }, async ($, e, next) => {
+    if (e.agentId !== undefined || (await switchedOff($))) return next(e)
+    const blocks = e.message.content
+    const hasEcho = blocks.some(b => b.type === 'text' && typeof b.text === 'string' && /<command-name>\/?duckherd<\/command-name>|^\s*\/duckherd\b/.test(b.text))
+    if (!hasEcho) return next(e)
+    let changed = false
+    let queued: boolean | undefined
+    const content = []
+    for (const b of blocks) {
+      if (b.type !== 'text' || typeof b.text !== 'string') {
+        content.push(b)
+        continue
+      }
+      const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(b.text)?.[1] ?? /^\s*\/duckherd\s+([\s\S]+)$/.exec(b.text)?.[1]
+      const task = args?.trim() ?? ''
+      if (args === undefined || task === '' || task.startsWith('/') || SUBCOMMAND.test(task)) {
+        content.push(b)
+        continue
+      }
+      queued ??= await leadBusy($)
+      if (!queued) {
+        content.push(b)
+        continue
+      }
+      changed = true
+      content.push({ ...b, text: b.text.replace(args, '(a task, lined up)') })
+    }
+
+    return next(changed ? { ...e, message: { ...e.message, content } } : e)
   })
 
   // A helper's report reaching the lead duck (an Agent result, or a background helper's notification) that reads as
@@ -5493,29 +7459,28 @@ export const register: Register = (on, options) => {
         return typeof block.content === 'string' ? [block.content] : Array.isArray(block.content) ? texts(block.content) : []
       })
     const text = texts(e.message.content).join('\n')
+    if (isNotice) noticeCame(text)
     if (isNotice && !(text.includes('task-notification') && (await read($, agents)).some(a => text.includes(a.id)))) return next(e)
     if (await switchedOff($)) return next(e)
-    const why = ordersToLead(text)
     const isReport = isNotice || !(LAUNCHED.test(text) || e.message.content.some(b => b.type === 'tool_result' && b.is_error === true))
     // Whose report it is: the helper its Agent call started, or one it names. Its notes (a partial test
     // run) go with it, in the same turn; a finish still settling is waited for first.
     const calls = e.message.content.flatMap(b => (b.type === 'tool_result' && typeof b.tool_use_id === 'string' ? [b.tool_use_id] : []))
     const reporting = !isReport ? [] : [...new Set([...calls.flatMap(c => helperOfCall.get(c) ?? []), ...(await read($, agents)).filter(a => a.kind === 'helper' && namesId(text, a.id)).map(a => a.id)])]
-    const theirs: string[] = []
-    for (const id of reporting) {
-      await finishing.get(id)
-      const note = leadNotes.get(`tests:${id}`)
-      if (note !== undefined) theirs.push(note)
-      leadNotes.delete(`tests:${id}`)
+    // A finish notice's result (not a wait's interim one), or an Agent call's: kept for an end its turn never brings.
+    if (reporting.length === 1 && reporting[0] !== undefined) {
+      const back = isNotice ? noticeResult(text) : text
+      if (back !== undefined) reportCameBack(reporting[0], back)
     }
+    // Already given with its Agent call's result or its notice's prompt: not again.
+    const key = isNotice ? `notice:${noticeKey(text)}` : undefined
+    const isHandled = key !== undefined ? reportsHandled.has(key) : calls.length > 0 && calls.every(c => reportsHandled.has(`call:${c}`))
+    if (key !== undefined && isReport) markHandled(key)
+    const lines = isHandled ? { above: [], below: [] } : await reportLines($, text, reporting, isReport)
     for (const c of calls) if (isReport) helperOfCall.delete(c)
-    const steps = await read($, plan)
-    const waiting = JSON.stringify(steps.filter(s => s.state === 'todo').map(s => s.text))
-    const nudge = isReport && waiting !== nudgedFor ? waitingNudge(steps) : undefined
-    if (nudge !== undefined) nudgedFor = waiting
-    if (why === undefined && nudge === undefined && theirs.length === 0) return next(e)
-    const above = why === undefined ? [] : [{ type: 'text' as const, text: ordersMarker(why) }]
-    const below = [...theirs, ...(nudge === undefined ? [] : [nudge])].map(t => ({ type: 'text' as const, text: t }))
+    if (lines.above.length === 0 && lines.below.length === 0) return next(e)
+    const above = lines.above.map(t => ({ type: 'text' as const, text: t }))
+    const below = lines.below.map(t => ({ type: 'text' as const, text: t }))
     const content = isResult
       ? e.message.content.map(b => {
           if (b.type !== 'tool_result') return b
@@ -5530,13 +7495,23 @@ export const register: Register = (on, options) => {
     return next({ ...e, message: { ...e.message, content } })
   })
 
+  // Claude Code's own list of agents under the prompt: while Duckherd is on every helper row is hidden (the panel shows the helpers); the "main" row stays.
+  // (AgentRow needs Claude Code 2.1.326; the types of older builds do not list it, hence the casts; older builds ignore the hook.)
+  on(
+    'ui.render',
+    { component: 'AgentRow' } as never,
+    (async ($: EngineInterface, e: unknown, next: (e: unknown) => unknown) => {
+      if (await switchedOff($)) return next(e)
+      const props = (e as { props?: Record<string, unknown> }).props ?? {}
+      const rowIds = Array.isArray(props.rowIds) ? (props.rowIds as unknown[]) : []
+      // Only a row that is one of the list's helper rows; main has no row id of its own in the list.
+      if (typeof props.id !== 'string' || !rowIds.includes(props.id)) return next(e)
+
+      return next({ ...(e as object), props: { ...props, isHidden: true } })
+    }) as never,
+  )
+
   // ------------------------------------------------------------ the footer: mode only, no extra rows
-
-  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-
-    return next({ ...e, props: { ...e.props, modes: [...e.props.modes, 'duckherd'] } })
-  })
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     if (await switchedOff($)) return next(e)
@@ -5545,30 +7520,8 @@ export const register: Register = (on, options) => {
     return hint === e.props.hint ? next(e) : next({ ...e, props: { ...e.props, hint } })
   })
 
-  // ------------------------------------------------------------ the band above the prompt: the status line
-
-  // One row, task or none: what the person's own status line shows (statusPieces), fitted to the band's width
-  // by dropping the least needed parts first. It yields to a survey, and to a slot with no row to give. The same band under a helper's transcript.
-  // While the panel is shown on its Agents tab, its cards say the same, and this slot goes back to Claude Code's own
-  // notices.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    if (e.props.hasSurvey || e.props.maxRows < 1) return next(e)
-    if (bandInPane && (await isPaneShown($))) return next(e)
-
-    return bandRow($, $.ui.resolve(e), Math.max(20, e.props.bodyColumns))
-  })
-
-  // The panel closed: the band comes back above the prompt.
-  on('ui.close', async ($, e, next) => {
-    const closed = await next(e)
-    if (e.id === PANE && bandInPane) {
-      bandInPane = false
-      $.ui.invalidate('ui.render')
-    }
-
-    return closed
-  })
+  // Nothing of Duckherd's draws above the prompt: with the panel closed, Claude Code's own notices and status line stand alone.
+  // The context and usage meters live in the panel's foot only.
 
   // Lines this session's edits added and took out, the lead duck's and its helpers', from each edit's own diff.
   on('tool.call', { tool: 'Edit' }, async ($, e, next) => {
@@ -5591,10 +7544,8 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     if (await switchedOff($)) return next(e)
 
-    return drawPane($, e, panelCore($))
+    return drawPane(paneIO($, e), e, panelCore($))
   })
-
-  // ------------------------------------------------------------ the lesson, as a card in the chat
 
   // The plan in the chat: one line, how far it's
   // got and what's next. The panel has the plan in full.
@@ -5619,39 +7570,6 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'ToolResult', props: { tool: 'mcp__duckherd__plan' } }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    if (e.props.isErrored) return next(e)
-    const { Box } = $.ui.resolve(e)
-
-    return <Box />
-  })
-
-  on('ui.render', { component: 'ToolUse', props: { tool: 'mcp__duckherd__lesson' } }, async ($, e, next) => {
-    if (await switchedOff($)) return next(e)
-    if (e.props.isErrored || e.props.isInterrupted) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
-    const input = (typeof e.props.input === 'object' && e.props.input !== null ? e.props.input : {}) as Record<string, unknown>
-    const what = typeof input.what === 'string' ? input.what : ''
-    const lessons = asLessons(input.lessons)
-
-    return (
-      <Box flexDirection="column" borderStyle="round" borderColor="#2B3A30" paddingX={1}>
-        <Text color={LEAD_COLOR}>{DUCK_MARK}</Text>
-        <Text color="#79C79B" bold>WHAT WE DID</Text>
-        <Text>{what}</Text>
-        {lessons.length > 0 && <Text color="#79C79B" bold>WHAT YOU CAN LEARN</Text>}
-        {lessons.map((l, i) => (
-          <Box key={`card-l-${i}`} flexDirection="column">
-            <Text bold>{l.idea}</Text>
-            <Text>{l.text}</Text>
-          </Box>
-        ))}
-        <Text dimColor>{e.props.isRunning ? 'Saving…' : `Saved to your learning log · ${logShown()}`}</Text>
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'ToolResult', props: { tool: 'mcp__duckherd__lesson' } }, async ($, e, next) => {
     if (await switchedOff($)) return next(e)
     if (e.props.isErrored) return next(e)
     const { Box } = $.ui.resolve(e)

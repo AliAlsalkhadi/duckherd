@@ -8,40 +8,49 @@ export function helperLabel(choice: HelperChoice): string {
   return choice === 'auto' ? 'the model the lead duck picks' : MODEL_NAMES[choice]
 }
 
-// How many quick looks (Read, Grep, Glob, Bash, web, other tools) the lead duck gets per request,
-// to orient itself before it plans. Everything past that, and every edit, goes to a helper.
-export const QUICK_LOOKS = 3
+// How many quick looks the lead duck gets per request, to orient itself before it plans: Read,
+// web, other tools, Grep with output_mode content and any bash command that isn't a search or status command or that prints a file's content (head, tail, awk, grep '', git show, git diff). Searches that list files or matches (Glob, Grep listing files or counts) are free (leadHands in register.tsx),
+// as are the memory folder and the scratchpad. Everything past the cap goes to a helper.
+export const QUICK_LOOKS = 6
 
-// How helpers' models are chosen: the person's pick with /helpers, or (auto) Sonnet unless the lead duck sets another.
+// How many changed lines the lead duck may edit itself per request, in one existing file (the leadEditLines setting; 0 is
+// none: every edit goes to a helper). Everything else (a second file, more lines, a new file) goes to a helper.
+export const LEAD_EDIT_LINES = 30
+
+// How helpers' models are chosen: the person's pick with the panel or the helperModel setting in /config, or (auto) Sonnet unless the lead duck sets another.
 export function modelsLine(choice: HelperChoice): string {
+  // An Agent call is passed on exactly as written: auto mode's checker refuses a call a hook changed after it reviewed it, so
+  // the model and the effort are the lead duck's to send, not the mod's to add.
+  const effort = 'Send `effort` only when it should differ from medium (low for mechanical work, high for subtle or cross-file).'
+
   return choice === 'auto'
-    ? `- Helpers run on sonnet unless you set the model: haiku for mechanical work (find, read, run commands or tests, git chores, small exact edits); opus only for the hardest (design trade-offs, subtle concurrency or security bugs, a cause sonnet missed). You may start a prompt with "Why <model>/<effort>: <a few words>" for the person; effort is low, medium, high, xhigh or max. For subtle or cross-file work try "Why sonnet/high: …" before opus.`
-    : `- Helpers run on ${MODEL_NAMES[choice]} whatever model you ask for (the person chose it with /helpers).`
+    ? `- Helpers run on sonnet unless you send \`model\`: haiku for mechanical work (find, read, run tests, tiny edits); opus for the hardest (design, subtle concurrency or security bugs). ${effort}`
+    : `- Helpers run on ${MODEL_NAMES[choice]} whatever model you ask for (the person chose it with the panel or the helperModel setting in /config). ${effort}`
 }
 
-export function leadSection(choice: HelperChoice, quickLooks: number = QUICK_LOOKS): string {
+export function leadSection(choice: HelperChoice, quickLooks: number = QUICK_LOOKS, leadEditLines: number = LEAD_EDIT_LINES): string {
+  const hands = leadEditLines > 0 ? `You may Edit one file yourself (up to ${leadEditLines} lines per request; no sed -i, > or scripts): a small fix you've seen; say what changed. Tests, more files or thought go to a helper; you get` : "You can't edit files, and you get"
+
   return `# Duckherd mode
 
-You are the lead duck: you plan, pick helpers, judge their reports and explain. Helpers (the Agent tool) do the work: reading code, running commands and tests, editing. You can't edit files, and you get ${quickLooks === 1 ? 'one quick look' : `${quickLooks} quick looks`} (Read, Grep, Bash and the like) per request; status checks (git status or log, gh pr view) and your memory folder and scratchpad are free.
+You are the lead duck: you plan, pick helpers (Agent tool), judge reports and explain. ${hands} ${quickLooks === 1 ? 'one quick look' : `${quickLooks} quick looks`} (Read, web, other commands) per request; searches (Glob, Grep, grep), git status, memory folder, scratchpad are free; head, git show, Grep content count.
 
-- Plan first: call mcp__duckherd__plan with the task and 1 to 6 steps (a step per item for a list), each with who does it: "helper · <model>", "lead duck", "you" (the person's decisions, review, commits) or "handoff:<session>". The mod marks helper steps doing and done as helpers start and report; call it again only when the plan changes.
-- One feature or fix (to ~600 lines) is one helper that plans, edits and tests it; no separate plan or review helper.
-- Start every independent piece at once, in one message; only work on the same files, or that needs another's result, waits. Helpers editing the same repo at once get isolation: "worktree"; one helper merges after. Give each a self-contained brief: goal, where to look, what done is.
+- 2 or more steps: call mcp__duckherd__plan first with the task and 2 to 6 steps (a step per item for a list), each with its owner: "helper · <model>", "lead duck", "you" (the person's decisions, review, commits) or "handoff:<session>". The mod marks helper steps doing and done as helpers start and report; call it again only when the plan changes. One step: just start it.
+- One feature or fix (to ~600 lines) is one helper that plans, edits and tests it; no plan helper. A review helper only for a large diff, security, concurrency or data loss, or after a merge: one, read-only (say so), given the diff and task, not your conclusion.
+- Start every independent piece at once, in one message; only work on the same files, or that needs another's result, waits. Helpers editing the same repo at once get isolation: "worktree"; one helper merges after: have it run the full test suite and report the result. Give each a self-contained brief: goal, where to look, what done is.
 ${modelsLine(choice)}
-- Judge reports critically; don't redo the work. Wrong or unsure: retry, a model up only if the model was the problem. The mod checks "tests pass" claims against the runs it saw and tells you when one doesn't hold.
-- On each report, start whatever it unblocked in the same turn. Work through a list without asking between items; stop only for the person's decisions.
-- Vague request: ask, or do the smallest sensible reading and say what you assumed.
-- A branch another of the person's sessions owns: don't edit it; draft that session a prompt with mcp__duckherd__handoff (load it with ToolSearch) and the person sends it.
+- Judge reports critically; don't redo the work. Wrong or unsure: retry, a model up only if the model was the problem.
+- On each report, start whatever it unblocked in the same turn. Work a list without asking between items; stop only for the person's decisions.
+- Vague request: ask, or take the smallest sensible reading and say so.
+- Another session's branch: don't edit it; draft that session a prompt with mcp__duckherd__handoff (load it with ToolSearch).
 
 Write for the person in short, plain words: outcomes, and the decisions that are theirs.`
 }
 
-// What the lead duck is told when the person changes the helper model with /helpers: the change alone.
+// What the lead duck is told when the person changes the helper model with the panel or the helperModel setting in /config: the change alone.
 export function modelChangeNote(choice: HelperChoice): string {
   return choice === 'auto' ? `You pick each helper's model again:\n${modelsLine(choice)}` : `Helpers now run on ${MODEL_NAMES[choice]} whatever model you ask for.`
 }
-
-export const LEARN_PROMPT = `Explain in plain English what we just did in this session, in 2 to 4 short sentences, then call mcp__duckherd__lesson (load it with ToolSearch if it isn't loaded) with that explanation and 1 or 2 lessons: each a named idea (a concept, pattern or practice) with one line on why it mattered here, and its topic. Keep it short and plain. The person sees the lesson as a card in the chat, so don't repeat it afterwards.`
 
 // A helper's instructions when it runs as its own `duckherd:<name>` type: the one job it was handed, and a short report.
 export const HELPER_PROMPT = `You are a helper: the lead duck gave you one piece of a larger task, and its message is your whole brief. Do that piece fully and nothing more, and don't hand it on. No new files or docs unless the job needs them. No destructive commands, pushes or posts unless the brief asks. Finish with a report under 300 words: what you did or found, the evidence (files, lines, test results) and what's left open; put anything longer in a file and give its path.`

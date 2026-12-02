@@ -107,8 +107,6 @@ export function describeCall(call: Call, cwd: string): string {
       return 'Updating the plan'
     case 'mcp__duckherd__handoff':
       return `Writing a handoff for ${clip(text(call.session), 40)}`
-    case 'mcp__duckherd__lesson':
-      return 'Saving what we did to your learning log'
     default:
       if (tool.startsWith('mcp__')) {
         const [, server = '', name = ''] = tool.split('__')
@@ -193,6 +191,11 @@ export function firstSentence(answer: string, max = 200): string {
 
 export function clipText(value: string, max: number): string {
   return clip(value, max)
+}
+
+// A helper as a message names it: its name and its task, "Pip (Fix the login test)".
+export function helperTag(a: { letter: string; description: string }): string {
+  return `${a.letter} (${clip(a.description, 40)})`
 }
 
 // Like clipText, but keeps the line breaks, so a report's lists and headings stay as written.

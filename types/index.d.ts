@@ -1,6 +1,6 @@
 export type HelperModel = 'haiku' | 'sonnet' | 'opus' | 'auto'
 
-export type Tab = 'agents' | 'changes' | 'sessions' | 'learn'
+export type Tab = 'agents' | 'changes' | 'sessions'
 
 // One changed file in the Changes tab, as VS Code's Source Control lists it: a file staged and changed
 // again shows in both groups. `letter` is VS Code's (M, A, D, R, C, T, U untracked, ! conflict).
@@ -170,15 +170,6 @@ export type Peer = {
 // dashboard file. `sessionId` is null when the mod doesn't know it.
 export type SentMessage = { at: number; to: { sessionId: string | null; name: string }; verb: 'message' | 'handoff'; text: string }
 
-export type Lesson = { idea: string; text: string; topic?: string }
-
-// One lesson. Lessons saved together share `at`, `from` and `what` (what we did, in plain English).
-export type LogEntry = { at: number; idea: string; text: string; from: string; what?: string; topic?: string }
-
-export type LearnView = 'recent' | 'topics'
-
-export type Summary = { at: number; what: string; from: string }
-
 export type MemChild = { name: string; mb: number }
 
 // One Claude session on the Mac, for the Memory section: what it and what it started hold, and how it
@@ -246,19 +237,15 @@ declare module 'claude-code' {
       handoffs: Handoff[]
       selectedHandoff: string | null
       peers: Peer[]
-      log: LogEntry[]
-      summary: Summary | null
       letters: number
       started: boolean
       helperModel: HelperModel
       // The lead duck's own quick looks (Read, Grep, Bash…) for the request in hand.
       looks: number
+      // The lead duck's one small edit of the request in hand: its file, the changed lines so far, and the edit's ticket.
+      leadEdited: { file: string; lines: number; by: number } | null
       // Whether the lead duck has started a helper for the request in hand: then checking goes to helpers too.
       handedOff: boolean
-      // The helper whose full report, and whose steps, are unfolded in its View.
-      reportOpen: string | null
-      stepsOpen: string | null
-      // Whether the Agents tab lists every helper, or only the five worked on last.
       // The session whose Tell box is open in the Sessions tab, and whether removing the finished ones
       // is waiting on the person's yes.
       tellingSession: string | null
@@ -270,22 +257,15 @@ declare module 'claude-code' {
       // The ducks as text (two colours a cell) rather than pictures (/crew text | pictures).
       ducksText: boolean
       confirmRemove: boolean
-      // Whether the Agents tab's plan shows its done steps.
-      planDoneOpen: boolean
-      // Whether the "Helpers run on:" picker shows its choices.
+      // The helper j and k picked on the Agents tab (the one t, w and x act on); `selected` is the one opened.
+      picked: string | null
+      // The helper whose full report or whole step list is open in its box.
+      reportOpen: string | null
+      stepsOpen: string | null
+      // Whether the "helpers" picker shows its choices (the m key opens it).
       modelsOpen: boolean
       // Tasks lined up after this one (/lead duck next).
       queue: string[]
-      // The finished helpers' task groups the person opened or folded, against how each starts.
-      groupsFlipped: string[]
-      learnView: LearnView
-      // The idea open in the Learn tab: `<where>:<idea key>`, so it opens where it was pressed.
-      learnSelected: string | null
-      learnLimit: number
-      // The piece of work open in the Learn tab's Recent view (`<at>:<from>`), showing what we did.
-      learnWorkOpen: string | null
-      topics: Record<string, string>
-      explanations: Record<string, string>
       // The Changes tab: what git says, the checkout picked (null: the session's own), the folders
       // folded shut (`<group>:<folder>/`), the file open (`<group>:<path>`) and its diff.
       changes: GitView | null
@@ -296,7 +276,7 @@ declare module 'claude-code' {
       // Whether the Changes tab lists the clean worktrees too.
       checkoutsOpen: boolean
       // The Sessions tab's list: what was last read, whether other projects' sessions are unfolded, and
-      // the session whose Stop or Close is waiting on the person's yes, and the one whose Open shows its actions.
+      // the session (or helper: `helper:<id>`) whose stop is waiting on the person's yes, and the row j and k picked.
       memory: MemoryView | null
       othersOpen: boolean
       stopAsk: string | null

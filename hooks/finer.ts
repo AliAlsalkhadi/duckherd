@@ -7,7 +7,7 @@
 type Grid = string[][]
 
 // What may be smoothed and shaded: the bird (head, body, wing, feet, a duckling's down) and what it wears.
-const BIRD = new Set([...'HiYhyWvLl', ...'xX', ...'RN', ...'123'])
+const BIRD = new Set([...'HiYhyWvLl', ...'xX', ...'RN', ...'123', ...'4567'])
 // Feet stay square (they are two pixels wide), only shaded.
 const FEET = new Set([...'fO'])
 // The face: eyes, blush, bill.
@@ -107,9 +107,9 @@ function scale2x(g: Grid, fixed: boolean[][]): { g: Grid; fixed: boolean[][] } {
 }
 
 // Each letter's own light, for its rim.
-const LIGHT: Record<string, string> = { H: 'i', i: 'i', Y: 'L', L: 'L', h: 'h', y: 'Y', W: 'L', v: 'W', l: 'L', x: 'x', X: 'x', R: 'R', N: 'R', '1': '2', '2': '2', '3': '1' }
+const LIGHT: Record<string, string> = { H: 'i', i: 'i', Y: 'L', L: 'L', h: 'h', y: 'Y', W: 'L', v: 'W', l: 'L', x: 'x', X: 'x', R: 'R', N: 'R', '1': '2', '2': '2', '3': '1', '4': '5', '5': '5', '6': '4', '7': '7' }
 
-export type Finer = { width: number; height: number; colors: (string | undefined)[] }
+export type Finer = { width: number; height: number; colors: (string | undefined)[]; letters?: string[][] }
 // How the finer drawing looks. 'pixel' (the default): pixels half the size of the frame's;
 // outlines eased once on that grid (half-size stair-steps) and lit and shaded a pixel at a time.
 // 'chunky': every outline kept on the 1 x blocks, shaded in half blocks. 'smooth': outlines eased twice,
@@ -117,7 +117,24 @@ export type Finer = { width: number; height: number; colors: (string | undefined
 export type Look = 'pixel' | 'chunky' | 'smooth'
 
 // The frame four times finer, in colours (undefined clear).
-export function finer(frame: readonly string[], palette: Record<string, string>, look: Look = 'pixel'): Finer {
+// The frame drawn finer. The lead duck is drawn as at HEAD, then only its hair right above the band (the two
+// 1 x rows over it) is taken from a drawing with its crest eased and blended into the head, and its band's tails
+// are drawn again blowing in the wind; every other pixel is as before.
+export function finer(input: readonly string[], colors0: Record<string, string>, look: Look = 'pixel', wind = 0): Finer {
+  if (look !== 'pixel' || input[0]?.length !== 28) return render(input, colors0, look, false)
+  const plain = render(input, colors0, look, false)
+  const eased = render(input, colors0, look, true)
+  // Without its tails, for where they were.
+  const bare = render(input.map(r => [...r].map((c, x) => ('RN'.includes(c) && x <= 13 ? '.' : c)).join('')), colors0, look, false)
+  return leadHair(input, colors0, plain, eased, bare, wind)
+}
+
+function render(input: readonly string[], colors0: Record<string, string>, look: Look, ease: boolean): Finer {
+  // The lead duck: its crest joins the duck's own letters (to be eased and shaded with it) and its band's
+  // tails come off, to be drawn again blowing in the wind (leadAfter).
+  const lead = ease ? leadPrep(input, colors0) : undefined
+  const frame = lead?.frame ?? input
+  const palette = lead?.palette ?? colors0
   const face = faceOf(frame)
   if (look === 'chunky') return chunky(frame, face, palette)
   const one = frame.map(r => [...r])
@@ -215,7 +232,7 @@ export function finer(frame: readonly string[], palette: Record<string, string>,
     const big = Array<string | undefined>(w * h * 4)
     for (let y = 0; y < h * 2; y++) for (let x = 0; x < w * 2; x++) big[y * w * 2 + x] = colors[(y >> 1) * w + (x >> 1)]
     if (frame[0]?.length === 20) marks(frame, face, palette, big, w * 2, 2)
-    return { width: w * 2, height: h * 2, colors: big }
+    return { width: w * 2, height: h * 2, colors: big, letters: g }
   }
   if (frame[0]?.length === 20) marks(frame, face, palette, colors, w, 1)
 
@@ -447,5 +464,133 @@ function marks(frame: readonly string[], face: boolean[][], palette: Record<stri
     SPARKLE.forEach((r, j) => [...r].forEach((c, i) => {
       if (c === 'U' && colors[j * w + i] !== undefined) colors[j * w + i] = U
     }))
+  }
+}
+
+// ---------------------------------------------------------------- the lead duck's crest and band
+
+type LeadPrep = { frame: string[]; palette: Record<string, string>; hasCrest: boolean; dy: number }
+// The crest's letters by what they are, in gold, red and blue: body, lit, dark edge, glint.
+const CREST_ROLE: Record<string, string> = { Q: '4', F: '4', q: '4', V: '5', g: '5', J: '5', M: '6', D: '6', I: '6', n: '7', t: '7', j: '7' }
+function leadPrep(f: readonly string[], palette: Record<string, string>): LeadPrep {
+  const h = f.length
+  const w = f[0]?.length ?? 0
+  const at = (y: number, x: number) => f[y]?.[x] ?? '.'
+  // The crest: crest letters joined to the head (the aura never touches it).
+  const crest = Array.from({ length: h }, () => Array<boolean>(w).fill(false))
+  const todo: [number, number][] = []
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (at(y, x) === 'Y') todo.push([y, x])
+  const seen = new Set<number>()
+  while (todo.length > 0) {
+    const [y, x] = todo.pop() ?? [0, 0]
+    if (seen.has(y * 100 + x)) continue
+    seen.add(y * 100 + x)
+    for (const [dy, dx] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+      const n = at(y + dy, x + dx)
+      if (CREST_ROLE[n] !== undefined && !seen.has((y + dy) * 100 + x + dx)) {
+        crest[y + dy]![x + dx] = true
+        todo.push([y + dy, x + dx])
+      }
+    }
+  }
+  const own = { ...palette }
+  let hasCrest = false
+  const band = f.findIndex(r => r.slice(14, 20) === 'RRRRRR')
+  const mapped = f.map((r, y) => [...r].map((c, x) => {
+    // The band's tails, left of the head.
+    if ('RN'.includes(c) && x <= 13) return '.'
+    if (crest[y]?.[x] === true) {
+      const role = CREST_ROLE[c] ?? '4'
+      own[role] = palette[c] ?? '#FFC21A'
+      hasCrest = true
+      return role
+    }
+    return c
+  }).join(''))
+  // Its tones are its tint's own (a stray pixel of another tint's glint takes this tint's).
+  const tint = hasCrest ? (['QVMn', 'FgDt', 'qJIj'].map(set => [set, f.flatMap(r => [...r]).filter((c, i) => set[0] === c).length] as const).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'QVMn') : 'QVMn'
+  if (hasCrest) [...tint].forEach((c, i) => {
+    const v = palette[c]
+    if (v !== undefined) own[String(4 + i)] = v
+  })
+  // Its darker tone kept off black: a very dark one is lifted toward its body.
+  const dark = own['6']
+  const body = own['4']
+  if (hasCrest && dark !== undefined && body !== undefined) {
+    const lum = (h: string) => [1, 3, 5].reduce((n, i, k) => n + parseInt(h.slice(i, i + 2), 16) * [0.3, 0.59, 0.11][k]!, 0)
+    if (lum(dark) < 80) own['6'] = mix(dark, body, 0.35)
+  }
+  // With a crest, everything over the band is hair: the head's top there becomes the crest's body.
+  const frame = hasCrest ? mapped.map((r, y) => (y >= band ? r : [...r].map((c, x) => (x >= 12 && 'Yh'.includes(c) ? '4' : c)).join(''))) : mapped
+
+  return { frame, palette: own, hasCrest, dy: band >= 0 ? band - 5 : 0 }
+}
+
+// The lead's picture: as at HEAD, but for its hair over the band (from the eased drawing, when it has a crest)
+// and its band's tails (redrawn in the wind).
+function leadHair(f: readonly string[], palette: Record<string, string>, plain: Finer, eased: Finer, bare: Finer, wind: number): Finer {
+  const w = plain.width
+  const out = [...plain.colors]
+  const band = f.findIndex(r => r.slice(14, 20) === 'RRRRRR')
+  const dy = band >= 0 ? band - 5 : 0
+  const src = (y: number, x: number) => f[y >> 2]?.[x >> 2] ?? '.'
+  const hasCrest = f.some((r, y) => y < band && [...r].some((c, x) => x >= 13 && x <= 22 && CREST_ROLE[c] !== undefined))
+  // With a crest, everything over the band (across the head and crest) is hair: taken from the eased drawing,
+  // where the head's top is the crest's body; any pixel there that eased in from elsewhere takes the crest's
+  // body colour, so only the crest's own tones show. At rest, everything is as at HEAD.
+  if (hasCrest) {
+    const bodyLetter = f.flatMap(r => [...r]).find(c => 'QFq'.includes(c))
+    const body = palette[bodyLetter ?? 'Q'] ?? '#FFC21A'
+    for (let y = 0; y < band * 4; y++) for (let x = 12 * 4; x < 23 * 4; x++) {
+      const s = src(y, x)
+      if (!(s === '.' || 'Yh'.includes(s) || CREST_ROLE[s] !== undefined)) continue
+      const c = eased.colors[y * w + x]
+      const l = eased.letters?.[y >> 1]?.[x >> 1] ?? '.'
+      out[y * w + x] = c === undefined ? undefined : '4567'.includes(l) ? c : body
+    }
+  }
+  // The tails: the old ones off (their cells, and the clear cells they spilled into, as drawn without them),
+  // then drawn again in the wind.
+  for (let y = 0; y < plain.height; y++) for (let x = 0; x < 14 * 4; x++) {
+    const s = src(y, x)
+    if ('RN'.includes(s) || s === '.') out[y * w + x] = bare.colors[y * w + x]
+  }
+  tails(out, w, palette, dy, wind)
+
+  return { width: w, height: plain.height, colors: out }
+}
+
+// The band's tails: from the knot behind the head, one up and back, one down and back, a wave running down
+// each over six steps, joined column to column, drawn only where nothing else is.
+function tails(colors: (string | undefined)[], w: number, palette: Record<string, string>, dy: number, wind: number): void {
+  const H = colors.length / w
+  const put = (gy: number, gx: number, c: string) => {
+    if (gy < 0 || gx < 0 || gy * 2 >= H || gx * 2 >= w || colors[gy * 2 * w + gx * 2] !== undefined) return
+    for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) colors[(gy * 2 + j) * w + gx * 2 + i] = c
+  }
+  const R = palette.R ?? '#E5484D'
+  const N = palette.N ?? '#A8323A'
+  const ky = dy * 2
+  const phase = (((wind % 6) + 6) % 6) / 6
+  const list = [
+    { x0: 26, x1: 19, y0: ky + 10.8, y1: ky + 9.4, amp: 0.85, lag: 0 },
+    { x0: 25, x1: 18, y0: ky + 12.8, y1: ky + 14.8, amp: 0.75, lag: 0.3 },
+  ]
+  for (const t of list) {
+    let prev: [number, number] | undefined
+    for (let gx = t.x0; gx >= t.x1; gx--) {
+      const s = (t.x0 - gx) / (t.x0 - t.x1)
+      const wave = Math.sin(2 * Math.PI * (s * 0.9 - phase - t.lag)) * t.amp * s ** 1.3
+      const cy = t.y0 + (t.y1 - t.y0) * s + wave
+      const thick = s < 0.86 ? 2 : 1
+      let top = Math.round(cy - thick / 2)
+      let bottom = top + thick - 1
+      if (prev !== undefined) {
+        if (top > prev[1] + 1) top = prev[1] + 1
+        if (bottom < prev[0] - 1) bottom = prev[0] - 1
+      }
+      prev = [top, bottom]
+      for (let gy = top; gy <= bottom; gy++) put(gy, gx, s < 0.45 ? R : N)
+    }
   }
 }

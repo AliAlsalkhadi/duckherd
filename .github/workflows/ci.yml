@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the secret and denylist scans read all of history
+          fetch-depth: 0 # the gitleaks scan reads all of history, and the denylist history scan on the public repo
 
       - name: Install gitleaks
         run: |
@@ -38,7 +38,12 @@ jobs:
           else
             export DUCKHERD_DENYLIST=/nonexistent
           fi
-          sh scripts/prepublish.sh --scan-only
+          # The public repo's whole history is what is published, so the denylist reads it too (--release-ref HEAD).
+          # The private dev repo's history is never published and holds personal paths, so it skips that check (a warning).
+          release_ref=''
+          if [ "$(printf '%s' "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')" = 'alialsalkhadi/duckherd' ]; then release_ref='--release-ref HEAD'; fi
+          # shellcheck disable=SC2086
+          sh scripts/prepublish.sh --scan-only $release_ref
 
       - name: Installer tests
         run: sh scripts/test-install.sh

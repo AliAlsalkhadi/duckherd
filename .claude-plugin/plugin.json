@@ -1,6 +1,6 @@
 {
   "name": "duckherd",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "description": "A lead agent that plans and judges, and helper agents that do the work, shown as ducks.",
   "author": {
     "name": "Ali Alsalkhadi"
@@ -16,17 +16,23 @@
       "description": "Whether Duckherd's lead duck is on when a session starts. Off: sessions start as plain Claude; /duckherd on turns it on for that session.",
       "default": true
     },
-    "lessonsFile": {
-      "type": "string",
-      "title": "Lessons file",
-      "description": "The Markdown file lessons are saved to. ~/ means your home folder.",
-      "default": "~/.claude/duckherd/lessons.md"
+    "keepAwake": {
+      "type": "boolean",
+      "title": "Keep awake at start",
+      "description": "Whether keep-awake starts on: while the lead duck or a helper is working, the Mac (or Linux machine) is kept from sleeping. The panel's a key turns it on or off for that session. The screen may still sleep.",
+      "default": false
     },
     "quickLooks": {
       "type": "number",
       "title": "Quick looks per request",
-      "description": "How many quick looks (Read, Grep, Bash and so on) the lead duck gets before it must hand work to a helper. 0 to 20.",
-      "default": 3
+      "description": "How many quick looks (Read, web, other commands) the lead duck gets before it must hand work to a helper. Searches that list files or matches (Glob, Grep listing files or counting, bash grep), status commands, the memory folder and the scratchpad are free; Grep with output_mode content and head, tail, cat, awk, git show or git diff on a file count. 0 to 20.",
+      "default": 6
+    },
+    "leadEditLines": {
+      "type": "number",
+      "title": "Lead edit size (lines per request)",
+      "description": "How many changed lines the lead duck may edit itself per request, in one existing file, for a small obvious fix. A second file, a bigger change, a new file or a file a helper is editing goes to a helper; so does a shell write (sed -i, tee, >, cp, mv) it can't count. A failed edit uses none of the budget. 0 sends every edit to a helper. 0 to 100.",
+      "default": 30
     },
     "throttleFiveHour": {
       "type": "number",
@@ -43,13 +49,25 @@
     "keepWarm": {
       "type": "string",
       "title": "Keep-warm default",
-      "description": "Where keep-warm starts: auto, on or off. /keep-warm changes it and the choice is remembered.",
-      "default": "auto"
+      "description": "Where keep-warm starts in every session: off (the default), on or auto. Turn it on for one session with the panel's e key or /duckherd keep-warm on; that choice is remembered for that session only.",
+      "default": "off"
     },
     "chatEffort": {
       "type": "string",
       "title": "Chat effort default",
-      "description": "The lead duck's own effort at start: auto, off, or a level (low, medium, high, xhigh, max). /chat-effort changes it and the choice is remembered.",
+      "description": "The lead duck's own effort at start: off (the default, the app's own), auto (a Haiku call before each prompt picks the effort) or a level (low, medium, high, xhigh, max).",
+      "default": "off"
+    },
+    "throttle": {
+      "type": "string",
+      "title": "Usage throttle",
+      "description": "on (default) or off. Off: helpers and the chat run as chosen (the 95% warning stays).",
+      "default": "on"
+    },
+    "helperModel": {
+      "type": "string",
+      "title": "Helper model",
+      "description": "The model helpers run on: auto (the lead duck picks per helper), haiku, sonnet or opus. The panel's picker (m) overrides it for this session only; a new session starts from this setting.",
       "default": "auto"
     },
     "cmuxPath": {
@@ -61,7 +79,7 @@
     "sounds": {
       "type": "boolean",
       "title": "Sounds",
-      "description": "Whether the ducks' sounds are on at start. /crew on or off changes it and the choice is remembered.",
+      "description": "Whether the ducks' sounds are on at start. /duckherd crew on or off changes it and the choice is remembered.",
       "default": true
     },
     "themesDir": {
@@ -73,7 +91,7 @@
     "theme": {
       "type": "string",
       "title": "Theme",
-      "description": "The theme drawn at start: ducks, or the id of a theme that was found. /crew theme changes it and the choice is remembered.",
+      "description": "The theme drawn at start: ducks, or the id of a theme that was found. /duckherd crew theme changes it and the choice is remembered.",
       "default": "ducks"
     },
     "statusFiles": {

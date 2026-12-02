@@ -6,11 +6,10 @@
 //    with headroom nothing trips, as the pace line is then above what is left to use.
 //  - level 1: helper effort one step lower, the auto effort judge capped at medium; level 2: also helpers a model tier
 //    lighter and two at a time.
-// Boost: throttle off until the windows in force at boost time reset, then back to "on".
 
 import type { Effort } from './effort'
 
-export type ThrottleMode = 'on' | 'off' | 'boost'
+export type ThrottleMode = 'on' | 'off'
 export type Window = { pct: number; resetsAt: number | null }
 export type Assessment = {
   level: 0 | 1 | 2
@@ -23,15 +22,12 @@ export type Assessment = {
 }
 
 export const WEEK_MS = 7 * 24 * 3600 * 1000
-export const FIVE_HOUR_MS = 5 * 3600 * 1000
 const FIVE_TIGHT = 80
 const FIVE_TIGHT_2 = 90
 const WEEK_MARGIN = 10
 const WEEK_MARGIN_2 = 25
 const WEEK_MIN_USED = 25
 const WARN_AT = 95
-
-export const asThrottleMode = (v: unknown): ThrottleMode => (v === 'off' || v === 'boost' ? v : 'on')
 
 /** Used vs elapsed for the weekly window; undefined without a reset time. Elapsed is 0 to 100. */
 export function weeklyPace(week: Window | undefined, now: number): { used: number; elapsed: number } | undefined {
@@ -73,18 +69,6 @@ export function assess(five: Window | undefined, week: Window | undefined, now: 
 /** The level in force: nothing unless the mode is on. */
 export const effectiveLevel = (mode: ThrottleMode, a: Assessment): 0 | 1 | 2 => (mode === 'on' ? a.level : 0)
 
-/**
- * The time a boost ends, from what was tight when it began: the weekly reset if weekly was tight, else the 5-hour
- * reset (also when neither was tight: the next 5-hour reset). No 5-hour reset time known: 5 hours from now.
- */
-export function boostUntil(a: Assessment, five: Window | undefined, week: Window | undefined, now: number): number {
-  if (a.weekTight && week?.resetsAt != null) return week.resetsAt
-
-  return five?.resetsAt ?? now + FIVE_HOUR_MS
-}
-
-export const boostOver = (until: number | undefined, now: number): boolean => until === undefined || now >= until
-
 /** One step lower, never below low. */
 export function capEffort(e: Effort): Effort {
   return e === 'max' || e === 'xhigh' ? 'high' : e === 'high' ? 'medium' : 'low'
@@ -95,7 +79,7 @@ export const capJudged = (e: Effort | undefined): Effort | undefined => (e === '
 
 /**
  * The helper effort under the throttle. Not capped: the call's own effort parameter, or a model the person forced
- * with /helpers (both deliberate). Otherwise level 1 and up cap the Why-line or default effort one step.
+ * with the panel or the helperModel setting in /config (both deliberate). Otherwise level 1 and up cap the Why-line or default effort one step.
  */
 export function throttledEffort(i: { level: number; effort: Effort; explicit: boolean; forced: boolean }): Effort {
   return i.level >= 1 && !i.explicit && !i.forced ? capEffort(i.effort) : i.effort

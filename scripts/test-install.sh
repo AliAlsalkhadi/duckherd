@@ -160,5 +160,32 @@ if [ "$(uname -s)" = Darwin ]; then
   check 'macOS bash: uninstall empties ~/.bash_profile of the block' '! grep -q duckherd "$HOME/.bash_profile"'
 fi
 
+# ---------------------------------------------------------------- prepublish.sh: the denylist history scan
+# A throwaway repo whose first commit holds a denylisted word that a later commit removes: the files are clean, the history is not.
+PUB="$SCRATCH/pub"
+mkdir -p "$PUB/scripts"
+cp "$PWD/scripts/prepublish.sh" "$PUB/scripts/prepublish.sh"
+printf 'SECRETWORD\n' >"$SCRATCH/denylist.txt"
+git_pub() { git -C "$PUB" -c user.name=t -c user.email=t@users.noreply.github.com -c commit.gpgsign=false "$@"; }
+git -C "$PUB" init -q
+printf 'the SECRETWORD is here\n' >"$PUB/notes.txt"
+git_pub add -A && git_pub commit -q -m 'add notes'
+printf 'clean\n' >"$PUB/notes.txt"
+git_pub add -A && git_pub commit -q -m 'clean notes'
+pub() { (cd "$PUB" && DUCKHERD_DENYLIST="$SCRATCH/denylist.txt" sh scripts/prepublish.sh --scan-only "$@") >"$SCRATCH/pubout" 2>&1; }
+pub; code=$?
+check 'prepublish: without --release-ref the history check is a warning, not a pass or a failure' \
+  '[ "$code" -eq 0 ] && grep -q "^warn  denylist: history NOT checked" "$SCRATCH/pubout" && ! grep -q "^ok .*denylist: .*history" "$SCRATCH/pubout" && grep -q "denylist: no match in files" "$SCRATCH/pubout"'
+check 'prepublish: that warning is counted in the summary' 'grep -Eq "^0 failed, [1-9][0-9]* warning" "$SCRATCH/pubout"'
+pub --release-ref HEAD; code=$?
+check 'prepublish: --release-ref finds a denylisted word that only the history holds' \
+  '[ "$code" -ne 0 ] && grep -q "^FAIL  denylist match in git history" "$SCRATCH/pubout" && grep -q SECRETWORD "$SCRATCH/pubout"'
+git_pub checkout -q --orphan clean && git_pub commit -q -m 'start over'
+pub --release-ref HEAD; code=$?
+check 'prepublish: --release-ref on a clean history passes with no history warning' \
+  '[ "$code" -eq 0 ] && grep -q "^ok    denylist: no match in history of HEAD" "$SCRATCH/pubout" && ! grep -q "history NOT checked" "$SCRATCH/pubout"'
+pub --release-ref no-such-ref; code=$?
+check 'prepublish: --release-ref with an unknown ref is refused' '[ "$code" -eq 2 ]'
+
 printf '\ninstaller tests: %s passed, %s failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

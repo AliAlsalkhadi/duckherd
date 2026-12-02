@@ -12,7 +12,6 @@ node_modules/
 .claude-plugin/types/
 
 # Runtime data, if a test or a run ever writes it here
-lessons.md
 reviews/
 watch-helper.py
 *.log

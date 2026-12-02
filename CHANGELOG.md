@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.11 - 2026-12-02
+
+- The side panel is redesigned as the Herd, in rounded boxes: the lead duck's box, the plan as a bar with its steps, a usage box with context, 5-hour and weekly meters, and each helper under the step it works on. A helper that finishes says what it did for a few seconds. The built-in ducks get new hats, palettes and small animations, and the idle lead duck has a scene of its own.
+- Every command now starts with `/duckherd`: `/duckherd <task>` lines up a task, and `on`, `off`, `panel`, `doctor`, `crew`, `helper <name> <message>`, `helper <name> stop` and `keep-warm on|off` replace the older separate commands.
+- `/duckherd crew theme none` (or `off`) shows text only, with no creature pictures; any theme name brings them back. Themes can also give helpers by model, add small animated effects and set how many rows a helper takes.
+- The lead duck may make one small edit itself (one file per request, up to 30 changed lines, setting `leadEditLines`), gets 6 quick looks, and may search freely with Grep and Glob. Edits through the shell count as edits, and two helpers no longer edit the same git repo at once.
+- Helpers' ends are caught more reliably, including when another plugin takes the usual hook, and the lead duck hears of them. A reply that would wake it waits briefly so close reports arrive together.
+- Cost and cache figures follow the current pricing page, keep-warm is off until you turn it on for a session, and the helper model picked in the panel applies to that session only.
+- Removed: the Learn tab, `/learn` and the lessons file setting (a lessons file you saved stays where it is), and wide mode.
+- Fixed: a shell command that only redirects to `/dev/null` is no longer refused as a file write, auto mode no longer bounces the first batch of helpers, and a typed `/compact` is plain Claude Code again.
+- Fixed: Duckherd loads on Claude Code 2.1.295 again.
+
 ## 0.4.10 - 2026-10-27
 
 - New setting `startOn` (default on): off, sessions start as plain Claude. `/duckherd on` and `/duckherd off` turn the lead duck on or off for the current session, and the choice is kept when you resume it. Off means no lead instructions, quick-look limit, tool rules, notes, panel or wake-ups.

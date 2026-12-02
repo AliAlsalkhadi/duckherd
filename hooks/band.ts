@@ -31,7 +31,7 @@ export function fitLine(pieces: Piece[], room: number): Piece[] {
 // the model mauve, effort by weight, + sage and − terracotta, calm meters sage, the 5-hour reset teal and the
 // week's mauve; labels and separators dim. A meter past its warning or error line takes the theme's colour.
 type Tone = 'calm' | 'warning' | 'error'
-export type Meter = { key: string; label: string; pct: number; tone: Tone; left: string | undefined; leftShare?: number }
+export type Meter = { key: string; label: string; pct: number; tone: Tone; left: string | undefined; leftShare?: number; resetsAt?: number; tokens?: number; window?: number }
 // The share used at which each meter turns warning, then error.
 const METER_LINES: Record<string, [number, number]> = { context: [70, 85], five: [75, 90], week: [75, 90] }
 const meterTone = (key: string, pct: number): Tone => {
@@ -47,7 +47,7 @@ export const effortStyle = (effort: string): Partial<Piece> =>
 export const CACHE_SOON_MS = 5 * 60000
 export const BRANCH_MAX = 24
 // The length of the 5-hour and weekly windows, to colour a reset time by the share of its window left.
-const WINDOW_MS: Record<string, number> = { five: 5 * 3600000, week: 7 * 86400000 }
+export const WINDOW_MS: Record<string, number> = { five: 5 * 3600000, week: 7 * 86400000 }
 
 // The time to a reset, as the panel writes times: 42m, 3h 05m, 1d 10h.
 function resetText(ms: number): string {
@@ -125,14 +125,14 @@ export function metersOf(usage: SessionUsage | undefined, now: number): Meter[] 
   const context = usage?.context.percent
   if (context !== undefined) {
     const pct = Math.round(context)
-    meters.push({ key: 'context', label: 'ctx', pct, tone: pct >= 100 ? 'error' : meterTone('context', pct), left: undefined })
+    meters.push({ key: 'context', label: 'ctx', pct, tone: pct >= 100 ? 'error' : meterTone('context', pct), left: undefined, ...(usage?.context.tokens !== undefined ? { tokens: usage.context.tokens, window: usage.context.window } : {}) })
   }
   for (const [kind, key, label] of [['five_hour', 'five', ''], ['seven_day', 'week', '']] as const) {
     const w = usage?.rateLimits.find(r => r.kind === kind)
     if (w === undefined) continue
     const pct = Math.round(w.percentUsed)
     const left = w.resetsAt === undefined ? Number.NaN : Date.parse(w.resetsAt) - now
-    meters.push({ key, label, pct, tone: pct >= 100 ? 'error' : meterTone(key, pct), left: left > 0 ? resetText(left) : undefined, leftShare: left > 0 ? Math.min(1, left / WINDOW_MS[key]!) : undefined })
+    meters.push({ key, label, pct, tone: pct >= 100 ? 'error' : meterTone(key, pct), left: left > 0 ? resetText(left) : undefined, leftShare: left > 0 ? Math.min(1, left / WINDOW_MS[key]!) : undefined, ...(left > 0 ? { resetsAt: now + left } : {}) })
   }
 
   return meters

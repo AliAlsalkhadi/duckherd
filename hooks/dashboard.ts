@@ -152,12 +152,12 @@ export function dashboardSnapshot(i: DashboardInput): Dashboard {
   }
 }
 
-// `ps -axo pid,ppid,rss,command` and `lsof -nP -iTCP -sTCP:LISTEN -Fpcn`, read for the claude process's
+// `ps -axo pid,ppid,rss,command` and `lsof -nP -iTCP -sTCP:LISTEN -Fpcn` (of the tree's pids alone), read for the claude process's
 // tree: its summed resident memory in bytes, and each port a descendant listens on, with the command
 // that holds it and the chain of commands from it up to the claude process (to tell who started it).
 export type TreeScan = { memoryBytes: number; servers: { pid: number; port: number; name: string; chain: string }[] }
 
-export function scanTree(ps: string, lsof: string, root: number): TreeScan {
+function readPs(ps: string, root: number) {
   const parent = new Map<number, number>()
   const rss = new Map<number, number>()
   const command = new Map<number, string>()
@@ -177,7 +177,18 @@ export function scanTree(ps: string, lsof: string, root: number): TreeScan {
 
     return undefined
   }
-  const tree = [...parent.keys()].filter(pid => chainOf(pid) !== undefined)
+
+  return { rss, command, chainOf, tree: [...parent.keys()].filter(pid => chainOf(pid) !== undefined) }
+}
+
+// The claude process's descendants in a `ps -axo pid,ppid,rss,command` listing (not itself): the only processes
+// `lsof` need look at for the ports the session's tree listens on.
+export function treePids(ps: string, root: number): number[] {
+  return readPs(ps, root).tree.filter(pid => pid !== root)
+}
+
+export function scanTree(ps: string, lsof: string, root: number): TreeScan {
+  const { rss, command, chainOf, tree } = readPs(ps, root)
   const memoryBytes = tree.reduce((sum, pid) => sum + (rss.get(pid) ?? 0) * 1024, 0)
   const servers: TreeScan['servers'] = []
   let pid = 0

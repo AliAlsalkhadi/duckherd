@@ -8,11 +8,11 @@ import type { PlanStep } from '../types'
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
-// /chat-effort: auto judges each prompt, off leaves effort alone, a level pins it.
+// chat effort: auto judges each prompt, off leaves effort alone, a level pins it.
 export type ChatEffort = 'auto' | 'off' | Effort
 export const CHAT_EFFORT_CHOICES: readonly ChatEffort[] = ['auto', 'off', ...EFFORTS]
 
-export function asChatEffort(value: unknown, fallback: ChatEffort = 'auto'): ChatEffort {
+export function asChatEffort(value: unknown, fallback: ChatEffort = 'off'): ChatEffort {
   const said = typeof value === 'string' ? value.trim().toLowerCase().replace(/^x-high$/, 'xhigh') : ''
 
   return (CHAT_EFFORT_CHOICES as readonly string[]).includes(said) ? (said as ChatEffort) : fallback

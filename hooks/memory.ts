@@ -20,7 +20,7 @@ export function parseListed(raw: string): Listed[] {
   }
 }
 
-// `top -l 1 -stats pid,mem`: each process's footprint in MB.
+// `top -l 1 -stats pid,mem`: each process's footprint in MB. (Not used for the Memory view any more: `ps` is far cheaper.)
 export function parseFootprints(raw: string): Map<number, number> {
   const units: Record<string, number> = { B: 1 / 1048576, K: 1 / 1024, M: 1, G: 1024 }
   const out = new Map<number, number>()
@@ -126,6 +126,12 @@ export function sessionMemory(listed: Listed[], p: Processes, foot: Map<number, 
     .sort((a, b) => b.mb - a.mb)
 }
 
+// A helper's command that may boot or use a simulator, bracketed by a look at what's booted (each look is a 0.3-0.5 s
+// `xcrun simctl`), so only commands that can: simctl but its read-only and shutting-down words, xcodebuild running
+// tests (a plain build boots none), opening Simulator, the UI-test and run-on-device tools. Not any xcrun (xcrun swift,
+// clang, --show-sdk-path). One missed is still swept up later.
+export const SIM_COMMAND = /\bsimctl\s+(?!(?:list|help|getenv|shutdown|delete|runtime|pair|unpair)\b)\S|\bxcodebuild\b[^|;&\n]*\btest(?:-without-building)?\b|\bopen\b[^|;&\n]*\bSimulator\b|\b(?:maestro|detox|run-ios|fastlane)\b|\bexpo\s+run:ios\b|\bexpo\s+start\b[^|;&\n]*(?:--ios\b|\s-i\b)|\bflutter\s+(?:run|drive)\b/
+
 // `xcrun simctl list devices booted -j`: the booted simulators, with when each was last used.
 export function parseBootedSims(raw: string): { udid: string; name: string; lastUsed?: number }[] {
   try {
@@ -205,8 +211,8 @@ export function parseSwap(raw: string): { usedMb: number; totalMb: number } | un
   return used !== null && total !== null ? { usedMb: Number(used[1]), totalMb: Number(total[1]) } : undefined
 }
 
-// Linux: `ps -eo pid=,rss=`, each process's resident size (in KB) in MB. Unlike macOS's footprint it
-// leaves out what was swapped out, so a session can show a little less than it holds.
+// `ps -Ao pid=,rss=` (macOS) or `ps -eo pid=,rss=` (Linux): each process's resident size (in KB) in MB. Unlike macOS's
+// footprint it leaves out what was swapped out, so a session can show a little less than it holds.
 export function parseRss(raw: string): Map<number, number> {
   const out = new Map<number, number>()
   for (const line of raw.split('\n')) {

@@ -1,34 +1,84 @@
-// The panel: its four tabs (Agents, Git, Sessions, Learn), each a stack of cards, with the context and usage card on
-// top. It draws from the state atoms and from what the lead duck's side hands it (PanelCore), and changes things
+// The panel: its three tabs (Agents, Git, Sessions), each a stack of rounded boxes, with the usage box at the foot of
+// every tab. It draws from the state atoms and from what the lead duck's side hands it (PanelCore), and changes things
 // only through those: an atom it updates, or one of PanelCore's actions. register.tsx opens it and hooks it in.
-import { atom, read, update } from 'claude-code'
-import type { EngineInterface, RenderChildren, RenderInput } from 'claude-code'
+import { atom } from 'claude-code'
+import type { Atom as StateAtom, EngineInterface, RenderChildren, RenderInput } from 'claude-code'
 
-import type { AgentView, Checkout, FileChange, LearnView, LogEntry, MemoryView, Peer, PlanStep, Tab } from '../types'
-import { HELPER_COLORS, LEAD_COLOR, modelOf } from './critter'
+import type { AgentView, Checkout, FileChange, MemoryView, Peer, PlanStep, Tab } from '../types'
+import { LEAD_COLOR, modelOf } from './critter'
 import { within } from './sessions'
-import { LEVEL_LABELS } from './digest'
-import { fileColor, sinceText, treeRows } from './changes'
+import { sinceText, treeRows } from './changes'
 import type { TreeRow } from './changes'
-import { ASLEEP_MS, FLINCH_MS, KIND_LABELS, NOTE_MS, REACT_MS, actionOfKind, actionOfStep, duckViewDrawing, duckViewRows, helperKind, pictureOf, scaleOf } from './creatures'
+import { ASLEEP_MS, FLINCH_MS, NOTE_MS, REACT_MS, actionOfKind, actionOfStep, duckViewDrawing, duckViewRows, helperKind, pictureOf, scaleOf, shownFrame, zoomOf } from './creatures'
 import type { DuckScene, DuckView, Run, ThemeArt, Wear } from './creatures'
-import { clipText, plainText, stripControl } from './steps'
+import { LEVEL_LABELS } from './digest'
+import { clipText, helperTag, plainText, stripControl } from './steps'
 import { helperArt, helperColumns, leadArt, leadColumns } from './themes'
 import type { LoadedTheme } from './themes'
 import { sizeText } from './memory'
 import type { Leftover, MemSession } from './memory'
-import { TOPICS, conceptsOf, ideaKey, sessionsOf, shortDay, topicColor } from './learn'
-import type { Concept } from './learn'
-import { HELPER_CHOICES, LEARN_PROMPT, MODEL_NAMES, helperLabel, shortModel } from './text'
+import { HELPER_CHOICES, MODEL_NAMES, shortModel } from './text'
 import type { HelperChoice } from './text'
-import { ttlMs } from './cache'
 import type { Ttl } from './cache'
 import type { warnings } from './throttle'
-import { BAND_COLORS, BRANCH_MAX, CACHE_SOON_MS, effortStyle, fitLine, folderName, metersOf, piecesWidth } from './band'
+import { BAND_COLORS, BRANCH_MAX, CACHE_SOON_MS, effortStyle, fitLine, folderName, metersOf, piecesWidth, WINDOW_MS } from './band'
 import type { Meter, Piece, StatusFacts } from './band'
-import { dayOf, shortTime, whenAt } from './times'
+import { clockAt, parkTime, shortTime, whenAt } from './times'
+import { isNewStep } from './plans'
+import type { PlanMemory } from './plans'
+
+// The panel width (columns) from which a theme's zoom shows its pictures bigger; narrower, they keep their own size.
+const ZOOM_MIN_COLUMNS = 60
 
 type $ = EngineInterface
+
+// What the panel reads and does through the engine, made for each drawing by paneIO in register.tsx. The $ calls are made
+// there, not here: the loader of an older Claude Code follows $ only into a function declared in the file that has it, never
+// across an import, so a drawing here is handed what $ gives instead of $.
+type ValueOf<A> = A extends StateAtom<infer T> ? T : never
+type PaneValues = {
+  tab: ValueOf<typeof tab>
+  task: ValueOf<typeof task>
+  plan: ValueOf<typeof plan>
+  handoffs: ValueOf<typeof handoffs>
+  selectedHandoff: ValueOf<typeof selectedHandoff>
+  peers: ValueOf<typeof peers>
+  helperModel: ValueOf<typeof helperModel>
+  queue: ValueOf<typeof queue>
+  tellingSession: ValueOf<typeof tellingSession>
+  ducksCalm: ValueOf<typeof ducksCalm>
+  confirmRemove: ValueOf<typeof confirmRemove>
+  changes: ValueOf<typeof changes>
+  changesClosed: ValueOf<typeof changesClosed>
+  changeOpen: ValueOf<typeof changeOpen>
+  changeDiff: ValueOf<typeof changeDiff>
+  memory: ValueOf<typeof memory>
+  stopAsk: ValueOf<typeof stopAsk>
+  selected: ValueOf<typeof selected>
+  reportOpen: ValueOf<typeof reportOpen>
+  stepsOpen: ValueOf<typeof stepsOpen>
+  picked: ValueOf<typeof picked>
+  modelsOpen: ValueOf<typeof modelsOpen>
+  checkoutsOpen: ValueOf<typeof checkoutsOpen>
+  othersOpen: ValueOf<typeof othersOpen>
+  sessionOpen: ValueOf<typeof sessionOpen>
+}
+export type PaneIO = {
+  // The component set of this drawing ($.ui.resolve), the time now, and the session's usage.
+  readonly ui: ReturnType<$['ui']['resolve']>
+  now: () => Promise<number>
+  usage: () => ReturnType<$['session']['usage']>
+  // Draws the panel again; one press asks the engine to, as the engine's own presses do.
+  invalidate: () => void
+  focus: (input: Parameters<$['ui']['focus']>[0]) => ReturnType<$['ui']['focus']>
+  toolCall: (call: Parameters<$['tool']['call']>[0]) => ReturnType<$['tool']['call']>
+  submit: (prompt: Parameters<$['prompt']['submit']>[0]) => ReturnType<$['prompt']['submit']>
+  fill: (prompt: Parameters<$['prompt']['fill']>[0]) => ReturnType<$['prompt']['fill']>
+  copy: (input: Parameters<$['ui']['copy']>[0]) => ReturnType<$['ui']['copy']>
+  // The state atoms above: read one, or change it by a function of its value.
+  read: { [K in keyof PaneValues]: () => Promise<PaneValues[K]> }
+  update: { [K in keyof PaneValues]: (change: (value: PaneValues[K]) => PaneValues[K]) => Promise<PaneValues[K]> }
+}
 
 // The mod's state the panel reads or writes, declared as register.tsx does (the engine's scan reads an atom only
 // where its own file made it).
@@ -39,13 +89,10 @@ const handoffs = atom({ plugin: 'duckherd', key: 'handoffs' } as const, [])
 const selectedHandoff = atom({ plugin: 'duckherd', key: 'selectedHandoff' } as const, null)
 const peers = atom({ plugin: 'duckherd', key: 'peers' } as const, [])
 const helperModel = atom({ plugin: 'duckherd', key: 'helperModel' } as const, 'auto')
-const looks = atom({ plugin: 'duckherd', key: 'looks' } as const, 0)
-const handedOff = atom({ plugin: 'duckherd', key: 'handedOff' } as const, false)
 const queue = atom({ plugin: 'duckherd', key: 'queue' } as const, [] as string[])
 const tellingSession = atom({ plugin: 'duckherd', key: 'tellingSession' } as const, null)
 const ducksCalm = atom({ plugin: 'duckherd', key: 'ducksCalm' } as const, false)
 const confirmRemove = atom({ plugin: 'duckherd', key: 'confirmRemove' } as const, false)
-const explanations = atom({ plugin: 'duckherd', key: 'explanations' } as const, {})
 const changes = atom({ plugin: 'duckherd', key: 'changes' } as const, null)
 const changesClosed = atom({ plugin: 'duckherd', key: 'changesClosed' } as const, [])
 const changeOpen = atom({ plugin: 'duckherd', key: 'changeOpen' } as const, null)
@@ -56,22 +103,23 @@ const stopAsk = atom({ plugin: 'duckherd', key: 'stopAsk' } as const, null as st
 const selected = atom({ plugin: 'duckherd', key: 'selected' } as const, null)
 const reportOpen = atom({ plugin: 'duckherd', key: 'reportOpen' } as const, null)
 const stepsOpen = atom({ plugin: 'duckherd', key: 'stepsOpen' } as const, null)
-const planDoneOpen = atom({ plugin: 'duckherd', key: 'planDoneOpen' } as const, false)
+// The helper j and k picked (the one t, w and x act on); the helper opened is `selected`.
+const picked = atom({ plugin: 'duckherd', key: 'picked' } as const, null)
 const modelsOpen = atom({ plugin: 'duckherd', key: 'modelsOpen' } as const, false)
-const groupsFlipped = atom({ plugin: 'duckherd', key: 'groupsFlipped' } as const, [] as string[])
-const learnView = atom({ plugin: 'duckherd', key: 'learnView' } as const, 'recent')
-const learnSelected = atom({ plugin: 'duckherd', key: 'learnSelected' } as const, null)
-const learnLimit = atom({ plugin: 'duckherd', key: 'learnLimit' } as const, 10)
-const learnWorkOpen = atom({ plugin: 'duckherd', key: 'learnWorkOpen' } as const, null)
 const checkoutsOpen = atom({ plugin: 'duckherd', key: 'checkoutsOpen' } as const, false)
 const othersOpen = atom({ plugin: 'duckherd', key: 'othersOpen' } as const, false)
 // The session whose Open is pressed: its actions (Go to, Close) on a line under it.
 const sessionOpen = atom({ plugin: 'duckherd', key: 'sessionOpen' } as const, null as string | null)
 
-export const TABS: Tab[] = ['agents', 'changes', 'sessions', 'learn']
+export const TABS: Tab[] = ['agents', 'changes', 'sessions']
 
 // How long the lead duck's one cheer lasts once the plan's last step is done.
 export const FINISH_MS = REACT_MS * 2
+// How long a helper that finished well stays under its step with what it did, before the step folds to its quiet done
+// line and the bar moves on.
+export const HOLD_MS = 6000
+// How long a helper that stopped or failed stays as a line under the lead duck, if nothing took its job up.
+const STOPPED_MS = 3600000
 
 // What the panel has from the lead duck's side besides the state atoms, made for each drawing (panelCore in
 // register.tsx). What it reads is read live (each a getter), so a press or a timer that changed it shows on the next
@@ -81,6 +129,10 @@ export type PanelCore = {
   // Whether the ducks hold still: cmux isn't in front, or this lead duck's tab isn't on screen (as the
   // once-a-second check last found it).
   readonly isStill: boolean
+  // When the cache went cold, while the panel is parked (a long idle spell, nothing running): the ducks show one frozen frame each.
+  readonly parkedSince?: number | undefined
+  // A press or a draw that means the person is back: ends the park.
+  wake?: () => void
   // The project's folder (the git top level, else where the session started), home, and this session's id.
   readonly root: string
   readonly home: string
@@ -91,8 +143,13 @@ export type PanelCore = {
   readonly leadNow: string | undefined
   // When the plan's last step was done, for the lead duck's one cheer.
   readonly planDoneAt: number | undefined
+  // What the panel remembers of the plan between plan calls: the plan folded to "earlier", the steps just added, the
+  // share of the bar each done step keeps.
+  readonly planMemory: PlanMemory
   // The theme drawn now (undefined: the ducks).
   readonly activeTheme: LoadedTheme | undefined
+  // The "none" theme is on (/duckherd crew theme none): no creature pictures anywhere, the text alone.
+  readonly noArt?: boolean
   readonly cacheTtl: Ttl
   // The lead duck's context, and its compact offer: the task it was closed for, what compacting came to, the share
   // the last compaction kept, and whether it is under way.
@@ -120,17 +177,23 @@ export type PanelCore = {
   // The agents with the helpers' steps not yet written, so it never draws them late.
   agents: () => Promise<AgentView[]>
   statusFacts: () => Promise<StatusFacts>
-  // Whether the ducks are drawn as text: /crew text, or a terminal that can draw no pictures.
+  // Whether the ducks are drawn as text: /duckherd crew text, or a terminal that can draw no pictures.
   ducksAsText: () => Promise<boolean>
-  lookOf: (color: string, name?: string) => { breed: number; wear?: Wear; theme?: ThemeArt }
+  lookOf: (color: string, name?: string, model?: string) => { breed: number; wear?: Wear; theme?: ThemeArt }
   // How the watchdog stands with a running helper: asked where it is, or the lead duck told.
   stuckCheck: (id: string) => { askedAt?: number; isEscalated?: boolean } | undefined
+  // The plan step a helper was started on (its text), kept after it finishes.
+  stepOf: (id: string) => string | undefined
   isDigesting: (id: string) => boolean
   throttleLine: (now: number) => string | undefined
-  logShown: () => string
   cmuxCommand: () => Promise<string | undefined>
-  helperDays: () => Promise<Record<string, { done: number; failed: number; models: Record<string, number>; tokens?: number }>>
-  entriesNow: () => Promise<LogEntry[]>
+  // Keep-awake: whether this machine can do it (macOS, Linux; else the toggle is not shown), whether it is on, and the
+  // key and click that flip it. What it holds while the lead duck or a helper works is the lead duck's own business.
+  keepAwake: () => Promise<{ available: boolean; on: boolean }>
+  toggleKeepAwake: () => void
+  // Keep-warm for this session: its mode (off by default) and the key and click that flip it between on and off.
+  keepWarm: () => 'on' | 'off' | 'auto'
+  toggleKeepWarm: () => void
 
   // What the panel's surface can draw; a duck drawn as a picture, by its key; the panel drawn (the band above the
   // prompt steps aside).
@@ -159,7 +222,8 @@ export type PanelCore = {
   readHelperTokens: (id: string, isRunning?: boolean) => Promise<void>
   // Asks a helper whose duck dozed off where it is.
   nudge: (a: AgentView) => Promise<boolean>
-  watchHelper: (a: AgentView) => Promise<void>
+  // w: switches Claude Code's main view to the helper; 'report' when it can't (it ended): the panel opens its report instead.
+  watchHelper: (a: AgentView) => Promise<'viewed' | 'report' | undefined | void>
   retryHelper: (a: AgentView) => void
   toast: (text: string) => void
   relay: (text: string, how?: { asPerson?: boolean }) => void
@@ -174,16 +238,6 @@ export type PanelCore = {
   pickCheckout: (path: string | null) => Promise<void>
   toggleChange: (f: FileChange, key: string) => Promise<void>
   openFullDiff: (f: FileChange) => Promise<void>
-  explainIdea: (key: string) => Promise<void>
-  addExplanationToLog: (key: string) => Promise<void>
-  openLog: () => Promise<void>
-}
-
-// When a tab last read what it shows, for its footer: 12s ago under a minute, then as sinceText says.
-function checkedText(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000))
-
-  return s < 60 ? `${s}s ago` : sinceText(ms)
 }
 
 function clock(ms: number): string {
@@ -217,14 +271,12 @@ function quietOf(a: AgentView, at: number): number {
 }
 
 // The last step, when it failed, unless it was a search: finding nothing is no failure.
-function failedStep(a: AgentView) {
+function failedStepOf(a: AgentView) {
   const last = a.steps[a.steps.length - 1]
 
   return last !== undefined && last.state === 'failed' && last.endedAt !== undefined && actionOfStep(last.tool, last.text) !== 'dabble' ? last : undefined
 }
 
-// "stopped · Retry" on a stopped helper's row, just before its time and model.
-const STOPPED_COLS = 'stopped · Retry'.length
 // The welcome back line shows ten minutes, unless it's closed.
 const WELCOME_MS = 600000
 // The compact offer's estimate, before this session has compacted once: a rough guess at the share a summary keeps.
@@ -234,121 +286,227 @@ const FILL_CELLS = 24
 
 const kTokens = (n: number) => `${Math.round(n / 1000)}k`
 
-// Card outlines that stand apart: mid-tones that read on dark and light terminals. The helpers card (border, heading
-// and running count) is orange, the lead duck's gold, the context and usage card soft violet, the plan sea green.
-const HELPERS_TINT = '#F28C38'
-const LEAD_TINT = '#E8B931'
+// The lead duck's compact offer is violet; the plan and what is under way, sea green. Amber is only for what waits on the
+// person, rose for a failure or a meter near its limit.
 const USAGE_TINT = '#AF87FF'
 const PLAN_TINT = '#5FD7AF'
+// The other boxes' title colours (borders stay the plain dim ones): the lead's own yellow, usage blue, context violet,
+// handoffs rose, outside runs orange. Mid-tones that read on dark and light terminals.
+const LEAD_TINT = '#E5B83A'
+const METER_TINT = '#5FAFD7'
+const CONTEXT_TINT = '#AF87FF'
+const HANDOFF_TINT = '#D7879F'
+const OUTSIDE_TINT = '#D7875F'
+// A finished step's rail, and its helper's model: the same hues as live, a step quieter. Mid-tones that read on dark and
+// light terminals; the model hues are the brighter set (4.5:1 on a dark terminal).
+const DONE_RAIL = '#2F7A42'
+// A colour a share of the way to another.
+const mixHex = (a: string, b: string, t: number) => `#${[1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) + (parseInt(b.slice(i, i + 2), 16) - parseInt(a.slice(i, i + 2), 16)) * t).toString(16).padStart(2, '0')).join('')}`
+// The plan's clock: 38s, 4m12, 1h05.
+const planClock = (ms: number) => {
+  const sec = Math.max(0, Math.floor(ms / 1000))
+  if (sec < 60) return `${sec}s`
+  const m = Math.floor(sec / 60)
 
-// The lead duck's task as the panel shows it: the title less its "(branch …)", the branch (as the task names
-// it, else the one the Git tab shows), the plan, and what the lead duck is doing now.
-async function leadTop($: $, core: PanelCore) {
-  const named = await read($, task)
-  const steps = await read($, plan)
+  return m < 60 ? `${m}m${String(sec % 60).padStart(2, '0')}` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`
+}
+const DONE_MODEL_COLORS: Record<string, string> = { Haiku: '#4E8C84', Sonnet: '#5C84BE', Opus: '#8C7CAA' }
+
+// Names as a sentence: "Eider", "Eider and Hazel", "Eider, Wren and Hazel".
+const namesText = (names: string[]) => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`)
+
+// The lead duck's task as the panel shows it: the title less its "(branch …)", the branch (as the task names it, else the
+// one the Git tab shows), the plan, and what the lead duck is doing now. There is no "judging the report" state in the
+// data, so after its last tool it is "thinking it over".
+async function leadTop(io: PaneIO, core: PanelCore) {
+  const named = await io.read.task()
+  const steps = await io.read.plan()
   const branchSaid = /\s*\(branch ([^)]+)\)\s*$/i.exec(named ?? '')
   const title = branchSaid !== null ? (named ?? '').slice(0, branchSaid.index) : named
-  const branch = branchSaid?.[1] ?? (await read($, changes))?.branch ?? undefined
+  const branch = branchSaid?.[1] ?? (await io.read.changes())?.branch ?? undefined
   const working = (await core.agents()).filter(a => a.kind === 'helper' && a.status === 'running')
+  const waiting = `waiting on ${namesText(working.map(a => a.letter))}`
   const leadDoing =
-    core.leadNow === undefined
-      ? 'thinking it over'
-      : core.leadNow.startsWith('Starting a helper') && working.length > 0
-        ? `waiting on ${working.length === 1 ? `helper ${working[0]?.letter ?? ''}` : `helpers ${working.map(a => a.letter).join(', ')}`}`
-        : core.leadNow
+    core.leadSince === undefined
+      ? waiting
+      : core.leadNow === undefined
+        ? 'thinking it over'
+        : core.leadNow.startsWith('Starting a helper') && working.length > 0
+          ? waiting
+          : core.leadNow
 
   return { named, steps, title, branch, leadDoing }
 }
 
-// The Agents tab's project line: the folder ochre, a dim " · ", the branch slate blue with ✓ sage or ● terracotta,
-// and while there's uncommitted work the lines added and taken out. Short of room the lines go first, then the
-// folder name shortens; the branch goes only when that can't make room.
+// The lead duck's project line: the folder ochre, a dim " · ", the branch slate blue. No dirty dot and no line counts (the
+// Git tab says what changed). Short of room the folder name shortens first; the branch goes only when that can't make room.
 function projectPieces(s: StatusFacts, room: number): Piece[] {
   const folder = folderName(s.folder)
   const git = s.git
   const branch = git?.branch == null ? undefined : plainText(git.branch)
-  const build = (dir: string, withBranch: boolean, withLines: boolean): Piece[] => {
+  const build = (dir: string, withBranch: boolean): Piece[] => {
     const out: Piece[] = [{ key: 'pj-dir', text: dir, color: BAND_COLORS.folder }]
-    if (withBranch && git !== undefined && branch !== undefined) {
-      out.push({ key: 'pj-sep', text: ' · ', dim: true }, { key: 'pj-branch', text: branch.length > BRANCH_MAX ? `${branch.slice(0, BRANCH_MAX - 1)}…` : branch, color: BAND_COLORS.branch }, { key: 'pj-mark-gap', text: ' ' })
-      out.push(git.dirty ? { key: 'pj-dirty', text: '●', color: BAND_COLORS.dirty, bold: true } : { key: 'pj-clean', text: '✓', color: BAND_COLORS.clean })
-    }
-    if (withLines && git?.dirty === true && (s.lines.added > 0 || s.lines.removed > 0)) {
-      out.push({ key: 'pj-lines-gap', text: '  ' }, { key: 'pj-added', text: `+${s.lines.added}`, color: BAND_COLORS.added }, { key: 'pj-lines-mid', text: ' ' }, { key: 'pj-removed', text: `−${s.lines.removed}`, color: BAND_COLORS.removed })
-    }
+    if (withBranch && branch !== undefined) out.push({ key: 'pj-sep', text: ' · ', dim: true }, { key: 'pj-branch', text: branch.length > BRANCH_MAX ? `${branch.slice(0, BRANCH_MAX - 1)}…` : branch, color: BAND_COLORS.branch })
 
     return out
   }
   let withBranch = true
-  let pieces = build(folder, true, true)
-  if (piecesWidth(pieces) > room) pieces = build(folder, true, false)
+  let pieces = build(folder, true)
   const shorten = () => {
     const over = piecesWidth(pieces) - room
-    if (over > 0 && folder.length - over >= 2) pieces = build(`${folder.slice(0, folder.length - over - 1)}…`, withBranch, false)
+    if (over > 0 && folder.length - over >= 2) pieces = build(`${folder.slice(0, folder.length - over - 1)}…`, withBranch)
   }
   shorten()
   if (piecesWidth(pieces) > room && branch !== undefined) {
     withBranch = false
-    pieces = build(folder, false, false)
+    pieces = build(folder, false)
     shorten()
   }
 
   return fitLine(pieces, room)
 }
 
-// One meter on the usage card: "ctx" in its colour (the 5-hour and the week go unlabelled, read by their reset times), a
-// 6-cell gauge (▰ filled, ▱ dim), two spaces, the share, and the time to its reset. The context reads by what is
-// left; the 5-hour and the week by the share used, "40%", as /usage and the band give it.
-// Each has its own colour while calm (ctx cyan, the 5-hour sky blue, the week pink, the cache mint); past its warning
-// or error line on the share used the gauge and the share (bold) take the theme's colour. The reset is coloured by how
-// much of its window is left, whatever the meter's tone: green under 20%, amber to 60%, orange beyond.
-const GAUGE_CELLS = 6
-const METER_COLORS: Record<string, string> = { context: '#5FD7D7', five: '#5FAFFF', week: '#FF5FAF', cache: '#87D787' }
-const resetColor = (leftShare: number) => (leftShare < 0.2 ? '#5FD75F' : leftShare <= 0.6 ? '#D7AF5F' : '#FF875F')
-const gaugeCells = (share: number) => (share <= 0 ? 0 : Math.min(GAUGE_CELLS, Math.max(1, Math.round(share * GAUGE_CELLS))))
-function gaugePieces(m: Meter): Piece[] {
+// A run of styled text, and what draws it: a row is placed from these on the panel's column grid, so every width is known.
+type Style = { color?: string; bold?: boolean; dim?: boolean; underline?: boolean }
+type Atom = { w: number; text: string; style: Style; press?: { key: string; onPress: () => void } }
+// Words wrapped to rows of at most `room` cells; a word longer than a row is cut across rows.
+export function wrapWords(text: string, room: number): string[] {
+  const rows: string[] = []
+  let row = ''
+  for (const word of text.split(/\s+/).filter(w => w !== '')) {
+    let w = word
+    while ([...w].length > room) {
+      if (row !== '') rows.push(row)
+      rows.push([...w].slice(0, room).join(''))
+      row = ''
+      w = [...w].slice(room).join('')
+    }
+    if (row === '') row = w
+    else if ([...row].length + 1 + [...w].length <= room) row += ` ${w}`
+    else {
+      rows.push(row)
+      row = w
+    }
+  }
+  if (row !== '' || rows.length === 0) rows.push(row)
+
+  return rows
+}
+const cells = (text: string) => [...text].length
+const dimAtom = (t: string) => A(t, { dim: true })
+const A = (text: string, style: Style = {}): Atom => ({ w: cells(text), text, style })
+// The same as a plain-word button.
+const P = (key: string, text: string, onPress: () => void, style: Style = {}): Atom => ({ ...A(text, style), press: { key, onPress } })
+// A step is the person's when its "who" says "you".
+const isYours = (p: { who: string }) => p.who.trim().toLowerCase() === 'you'
+
+// The context's share used, for the compact offer: low below 75%, high from 75%, near from 95%.
+export const HIGH_PCT = 75
+export const NEAR_PCT = 95
+export type MeterTone = 'low' | 'high' | 'near'
+export const meterTone = (used: number): MeterTone => (used >= NEAR_PCT ? 'near' : used >= HIGH_PCT ? 'high' : 'low')
+// A meter's state colour: its fill and share are green while calm, then the band's warning and error colours (its tone is
+// worked out at the status band's lines, 70/85% used for the context and 75/90% for the limits).
+const METER_GREEN = BAND_COLORS.calm
+const METER_LABEL = 8
+const METER_BAR_MAX = 64
+const METER_DETAILS_MIN = 15
+const METER_DETAILS_MAX = 41
+const METER_WORDS: Record<string, string> = { context: 'context', five: 'hours', week: 'week' }
+const meterDur = (ms: number, tight: boolean) => {
+  const m = Math.max(0, Math.floor(ms / 60000))
+  const sp = tight ? '' : ' '
+
+  return m >= 1440 ? `${Math.floor(m / 1440)}d${sp}${Math.floor((m % 1440) / 60)}h` : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${sp}${String(m % 60).padStart(2, '0')}m`
+}
+// When a limit would run out at the rate used so far, if that is before it resets, and the person is 10+ points ahead of an even
+// pace (or already amber or red); never in the window's first 10%.
+export function runsOutAt(m: Meter, now: number): number | undefined {
+  const win = WINDOW_MS[m.key]
+  if (win === undefined || m.resetsAt === undefined) return undefined
+  const elapsed = Math.max(0, Math.min(1, 1 - (m.resetsAt - now) / win))
   const used = Math.max(0, Math.min(100, m.pct))
-  const share = m.key === 'context' ? 100 - used : used
-  const cells = gaugeCells(share / 100)
-  const tint = m.tone === 'calm' ? (METER_COLORS[m.key] ?? BAND_COLORS.calm) : m.tone
-  const pieces: Piece[] = [
-    { key: `u-${m.key}-l`, text: m.label, color: tint },
-    { key: `u-${m.key}-sp`, text: m.label === '' ? '' : ' ' },
-    { key: `u-${m.key}-on`, text: '▰'.repeat(cells), color: tint },
-    { key: `u-${m.key}-off`, text: '▱'.repeat(GAUGE_CELLS - cells), dim: true },
-    { key: `u-${m.key}-sp2`, text: '  ' },
-    { key: `u-${m.key}`, text: `${share}%`, color: tint, ...(m.tone === 'calm' ? {} : { bold: true }) },
-  ]
-  if (m.left !== undefined) pieces.push({ key: `u-${m.key}-left-sp`, text: ' ' }, { key: `u-${m.key}-left`, text: m.left, ...(m.leftShare === undefined ? { dim: true } : { color: resetColor(m.leftShare) }) })
+  const outAt = now + ((100 - used) / Math.max(1, used)) * (elapsed * win)
 
-  return pieces.filter(p => p.text !== '')
+  return elapsed >= 0.1 && outAt < m.resetsAt && (used > elapsed * 100 + 10 || m.tone !== 'calm') ? outAt : undefined
+}
+const sumAtoms = (atoms: Atom[]) => atoms.reduce((n, a) => n + a.w, 0)
+// One meter on a row of its own, `inner` cells wide: its word ("context", "hours", "week"), a stretched bar of what is USED
+// (▆ in the state colour for filled, a dim · for empty), then the details column, left-aligned so the % signs line up. The width is split
+// the same in every state: the bar grows to 32 cells, then the details to 41, then the bar again (to 64). The details take the
+// fullest wording that fits: "22% used · resets 6:00 p.m. (3h 40m)", "78% used · out ~3:13 p.m. · resets 4:10 p.m.", or
+// "22% · 3h40m" when narrow.
+export function meterAtoms(m: Meter, inner = 46, now = Date.now()): Atom[] {
+  const used = Math.max(0, Math.min(100, m.pct))
+  const left = 100 - used
+  const color = m.tone === 'error' ? 'error' : m.tone === 'warning' ? 'warning' : METER_GREEN
+  const room = Math.max(0, inner - METER_LABEL - 2)
+  const colW = Math.max(METER_DETAILS_MIN, Math.min(METER_DETAILS_MAX, room - 32))
+  const bar = Math.max(1, Math.min(METER_BAR_MAX, room - colW))
+  const on = used <= 0 ? 0 : Math.min(bar, Math.max(1, Math.round((used / 100) * bar)))
+  const sep = () => dimAtom(' · ')
+  const pct = () => A(`${String(used).padStart(3)}%`, { color, ...(m.tone === 'error' ? { bold: true } : {}) })
+  const word = () => dimAtom(' used')
+  const d = dimAtom
+  const kilo = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : `${Math.round(n / 1000)}k`)
+  const tokens = m.tokens !== undefined ? kilo(m.tokens) : undefined
+  const window = kilo(m.window ?? 200000)
+  const out = runsOutAt(m, now)
+  const outColor: Style = { color: m.tone === 'error' ? 'error' : 'warning' }
+  const options: Atom[][] = []
+  if (m.key === 'context') {
+    if (tokens !== undefined) options.push([pct(), word(), sep(), d(`${tokens} of ${window}`)], [pct(), word(), sep(), d(tokens)], [pct(), sep(), d(tokens)])
+  } else if (m.resetsAt !== undefined) {
+    const toReset = m.resetsAt - now
+    const at = whenAt(m.resetsAt, now)
+    if (out !== undefined) {
+      const outAt = whenAt(out, now)
+      const short = out - now > 20 * 3600000 ? new Date(out).toLocaleString([], { weekday: 'short' }) : clockAt(out).replace(/\s*[ap]\.?m\.?$/i, '')
+      options.push(
+        [pct(), word(), sep(), A(`out ~${outAt}`, outColor), sep(), d(`resets ${at}`)],
+        [pct(), sep(), A(`out ~${outAt}`, outColor), sep(), d(`resets ${at}`)],
+        [pct(), word(), sep(), A(`out ~${outAt}`, outColor), sep(), d(`in ${meterDur(toReset, false)}`)],
+        [pct(), sep(), A(`out ~${outAt}`, outColor), sep(), d(`in ${meterDur(toReset, false)}`)],
+        [pct(), sep(), A(`out ${short}`, outColor)],
+      )
+    } else {
+      options.push([pct(), word(), sep(), d(`resets ${at}`), d(` (${meterDur(toReset, false)})`)], [pct(), word(), sep(), d(`resets ${at}`)], [pct(), word(), sep(), d(`in ${meterDur(toReset, false)}`)], [pct(), sep(), d(meterDur(toReset, true))])
+    }
+  }
+  options.push([pct(), word()], [pct()])
+  const fits = options.filter(o => colW >= 30 || !o.some(a => a.text === ' used'))
+  const details = fits.find(o => sumAtoms(o) <= colW) ?? options[options.length - 1]!
+  const gap = Math.max(0, colW - sumAtoms(details))
+  const atoms: Atom[] = [A((METER_WORDS[m.key] ?? m.label).padEnd(METER_LABEL), { color: m.key === 'context' ? CONTEXT_TINT : METER_TINT }), A('▆'.repeat(on), { color }), dimAtom('·'.repeat(bar - on)), A('  '), ...details, A(' '.repeat(gap))]
+
+  return atoms.filter(a => a.w > 0)
+}
+// The prompt cache, in words, for the usage box's edge: "cache warm 41m" (dim; the warning colour in its last minutes), or
+// "cache cold" in the cold colour once it has gone.
+export function cacheAtoms(left: number): Atom[] {
+  if (left <= 0) return [A('cache ', { dim: true }), A('cold', { color: BAND_COLORS.cold })]
+  const minutes = Math.max(1, Math.ceil(left / 60000))
+
+  return [A('cache warm ', { dim: true }), A(minutes >= 100 ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`, left <= CACHE_SOON_MS ? { color: 'warning' } : { dim: true })]
 }
 
-// The prompt cache as a meter beside them: "cache" in its colour and a 6-cell gauge of its time-to-live left, no time and no
-// word. Its own colour while warm, warning in its last minutes, every cell empty in the cold colour once it has gone cold.
-function cachePieces(left: number, ttl: number): Piece[] {
-  const cells = left <= 0 ? 0 : gaugeCells(Math.min(1, left / ttl))
-  const tint = left <= 0 ? BAND_COLORS.cold : left <= CACHE_SOON_MS ? 'warning' : (METER_COLORS.cache ?? BAND_COLORS.warm)
-  const pieces: Piece[] = [
-    { key: 'u-cache-l', text: 'cache', color: tint },
-    { key: 'u-cache-sp', text: ' ' },
-    { key: 'u-cache-on', text: '▰'.repeat(cells), color: tint },
-    left <= 0 ? { key: 'u-cache-off', text: '▱'.repeat(GAUGE_CELLS), color: tint } : { key: 'u-cache-off', text: '▱'.repeat(GAUGE_CELLS - cells), dim: true },
-  ]
-
-  return pieces.filter(p => p.text !== '')
-}
-
-export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
-  const ui = $.ui.resolve(e)
+export async function drawPane(io: PaneIO, e: RenderInput<'Pane'>, core: PanelCore) {
+  const ui = io.ui
   const { Box, Text, Button } = ui
+  // A key on the panel wakes it from its park.
+  const keyed =
+    <A extends unknown[]>(fn: (...a: A) => unknown) =>
+    (...a: A) => {
+      core.wake?.()
+      return fn(...a)
+    }
   const width = e.props.bodyColumns ?? e.viewport?.columns ?? 80
-  const at = await $.clock.now()
-  const isCalm = await read($, ducksCalm)
+  const at = await io.now()
+  const isCalm = await io.read.ducksCalm()
   // As the once-a-second check last found it: no asking from inside a drawing.
   const isStill = core.isStill
 
-  const stored = await read($, tab)
+  const stored = await io.read.tab()
   const current: Tab = TABS.includes(stored) ? stored : 'agents'
   // What the band above the prompt shows, drawn here in cards: the context and usage on top of every tab, where
   // you are and the model on the Agents tab's top card.
@@ -356,17 +514,18 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
   const meters = metersOf(facts.usage, facts.now)
   // With the helpers' steps not yet written, so it never draws them late.
   const allAgents = await core.agents()
-  const helpers = allAgents.filter(a => a.kind === 'helper')
-  const drafts = (await read($, handoffs)).filter(h => h.state !== 'discarded')
+  // One card to a helper: a helper listed twice (a resumed one) would draw its picture under the same key twice.
+  const helpers = allAgents.filter((a, i) => a.kind === 'helper' && allAgents.findIndex(b => b.id === a.id && b.kind === 'helper') === i)
+  const drafts = (await io.read.handoffs()).filter(h => h.state !== 'discarded')
   const running = helpers.filter(a => a.status === 'running').length
   const toSend = drafts.filter(h => h.state === 'draft').length
-  const peersWaiting = (await read($, peers)).filter(p => p.isWaiting).length
+  const peersWaiting = (await io.read.peers()).filter(p => p.isWaiting).length
   // When this session began: its launch, or a resumed one's first launch.
-  const sessionStart = await $.session.usage().then(
+  const sessionStart = await io.usage().then(
     u => u.startedAt,
     () => undefined,
   )
-  const changedFiles = new Set((await read($, changes))?.files.map(f => f.path) ?? []).size
+  const changedFiles = new Set((await io.read.changes())?.files.map(f => f.path) ?? []).size
   // Each tab's mark: one number in brackets after its name, the most pressing: in the warning colour
   // when it waits on the person, else as dim as its word.
   type Mark = { n: number; tone: 'need' | 'busy' | 'count' }
@@ -375,23 +534,39 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
   // A duck: drawn by the terminal itself where it can (a Client, moving on its own frame clock), else
   // as it stands now.
   // A terminal that can draw neither pictures nor a duck of its own gets text ducks without being
-  // asked; the person's `/crew pictures` holds them to pictures.
+  // asked; the person's `/duckherd crew pictures` holds them to pictures.
   if ((e as { surface?: string }).surface === 'terminal') core.noteSurface({ image: 'Image' in ui, client: 'Client' in ui })
   const asText = await core.ducksAsText()
+  // A zoomed theme's pictures are shown bigger only where the panel is wide enough, and only as pictures.
+  const isZoomed = width >= ZOOM_MIN_COLUMNS && !asText && 'Image' in ui
   // Its size is the drawing's own: a cell is 2 x 4 pixels (times the theme's scale), whatever the frame size a theme sets.
-  const duckOn = (key: string, view: DuckView) => {
-    const v = { ...view, stamp: at, isStill } as DuckView
+  // What it draws is the node and how many rows it takes.
+  const duckOn = (key: string, view: DuckView): { node: RenderChildren; rows: number } => {
+    const v = { ...view, stamp: at, isStill, ...(core.parkedSince !== undefined ? { isParked: true } : {}) } as DuckView
     const d = duckViewDrawing(v, at, 0)
     const width = (d.frame[0]?.length ?? 0) / (2 * scaleOf(d.theme))
-    if (!asText && 'Image' in ui) {
-      const png = pictureOf(d)
+    // An Image needs whole, positive columns and rows; a frame that comes to none (an empty one, a theme's odd size) is drawn
+    // as text instead of making the whole panel fail to draw.
+    const zoomCols = width * (isZoomed ? zoomOf(d.theme) : 1)
+    if (!asText && 'Image' in ui && Number.isFinite(zoomCols) && Math.round(zoomCols) >= 1 && d.frame.length > 0) {
+      const pictureDrawn = isZoomed || d.theme === undefined ? d : { ...d, theme: { ...d.theme, zoom: 1 } }
+      const png = pictureOf(pictureDrawn)
       core.notePicture(key, v, png)
+      // A theme's zoom shows the picture in more cells, its pixels bigger blocks (pictureOf draws it at that size); a
+      // narrow panel keeps the pictures at their own size, so the text beside them keeps its room.
+      const zoom = isZoomed ? zoomOf(d.theme) : 1
+      const rows = Math.max(1, Math.ceil((shownFrame(pictureDrawn).length * zoom) / (4 * scaleOf(d.theme))))
 
-      return <ui.Image key={key} source={{ png }} columns={width} rows={Math.ceil(d.frame.length / (4 * scaleOf(d.theme)))} alt=" " />
+      return { node: <ui.Image key={key} source={{ png }} columns={Math.round(width * zoom)} rows={rows} alt=" " />, rows }
     }
-    if ('Client' in ui) return <ui.Client key={key} module="./duck-view.tsx" props={v} width={width} height={duckViewRows(v, at, 0).length} />
+    if ('Client' in ui) {
+      const rows = duckViewRows(v, at, 0).length
 
-    return drawRows(duckViewRows(v, at, 0), key)
+      return { node: <ui.Client key={key} module="./duck-view.tsx" props={v} width={width} height={rows} />, rows }
+    }
+    const lines = duckViewRows(v, at, 0)
+
+    return { node: drawRows(lines, key), rows: lines.length }
   }
   // A drawing's rows of styled runs (a duck), each row one line.
   const drawRows = (rows: Run[][], key: string) =>
@@ -404,118 +579,231 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
         ))}
       </Box>
     ))
-  // A card: rounded, its border in its role's colour (the lead duck's gold, the plan's sea green, the helpers' orange, the usage card's violet,
-  // what needs you the warning colour, the rest dim). Every tab stacks them with no row between.
-  const card = (key: string, tint: string | 'dim', children: RenderChildren) => (
-    <Box key={key} flexDirection="column" borderStyle="round" {...(tint === 'dim' ? { borderDimColor: true } : { borderColor: tint })} paddingX={1}>
-      {children}
-    </Box>
-  )
-  // A band piece as text.
-  const textOf = (p: Piece) => (
-    <Text key={p.key} {...(p.color !== undefined ? { color: p.color } : {})} {...(p.bold === true ? { bold: true } : {})} {...(p.dim === true ? { dimColor: true } : {})}>
-      {p.text}
-    </Text>
-  )
-  // The context and usage card, on top of every tab: one row of 6-cell gauges (the cache's, of its time left) (wrapping when narrow, a meter never dropped), the prompt cache the last of them; then the notes the tab has for it (the
-  // compact offer, the handoff note, the throttle and usage warnings; only the Agents tab has any).
-  const cacheLeft = facts.cacheLeft
-  const usageCardOf = (notes: RenderChildren[]) =>
-    (meters.length > 0 || cacheLeft !== undefined || notes.length > 0) &&
-    card('usage', USAGE_TINT, [
-      (meters.length > 0 || cacheLeft !== undefined) && (
-        <Box key="usage-row" flexDirection="row" flexWrap="wrap" columnGap={2}>
-          {meters.map(m => (
-            <Box key={`meter-${m.key}`} flexDirection="row" flexShrink={0}>
-              {gaugePieces(m).map(textOf)}
-            </Box>
-          ))}
-          {cacheLeft !== undefined && (
-            <Box key="meter-cache" flexDirection="row" flexShrink={0}>
-              {cachePieces(cacheLeft, ttlMs(core.cacheTtl)).map(textOf)}
+  // An atom drawn: its text, a button when it is pressed.
+  const atomNode = (a: Atom, key: string) => {
+    const text = (
+      <Text
+        key={a.press !== undefined ? `${a.press.key}-t` : key}
+        {...(a.style.color !== undefined && a.style.color !== '' ? { color: a.style.color } : {})}
+        {...(a.style.bold === true ? { bold: true } : {})}
+        {...(a.style.dim === true ? { dimColor: true } : {})}
+        {...(a.style.underline === true ? { underline: true } : {})}
+      >
+        {a.text}
+      </Text>
+    )
+
+    return a.press === undefined ? (
+      text
+    ) : (
+      <Button key={a.press.key} plain label={a.text} onPress={a.press.onPress}>
+        {text}
+      </Button>
+    )
+  }
+  // The Agents tab fills these as it draws: the notes in the usage box, and its key hints.
+  let footerNotes: RenderChildren[] = []
+  let agentHints = ''
+  let tabHints = ''
+  let awakeHint: RenderChildren | undefined
+  // A rounded box: one cell of border, one column of padding inside. Its title sits on the top edge at the left and its facts
+  // on the top edge at the right, drawn into the top border's own row of text, so neither costs a row. Everything
+  // placed inside it is laid out on IN_W columns.
+  const BOX_W = Math.max(20, width - 1)
+  const IN_W = BOX_W - 4
+  const sumW = (atoms: Atom[]) => atoms.reduce((n, a) => n + a.w, 0)
+  // Atoms cut to `room` cells, the last one shortened with "…".
+  const fitAtoms = (atoms: Atom[], room: number): Atom[] => {
+    const out: Atom[] = []
+    let left = room
+    for (const a of atoms) {
+      if (left <= 0) break
+      if (a.w <= left) {
+        out.push(a)
+        left -= a.w
+      } else {
+        out.push(A(left > 1 ? `${[...a.text].slice(0, left - 1).join('')}…` : '…', a.style))
+        break
+      }
+    }
+
+    return out
+  }
+  const boxed = (key: string, edge: { title?: Atom[]; facts?: Atom[]; color?: string; mid?: { min: number; draw: (w: number) => Atom[]; fallback: RenderChildren } }, children: RenderChildren, outer = BOX_W) => {
+    const facts = edge.facts ?? []
+    // "╭─ title ─── facts ─╮": the title and facts take what the edge has, the title giving way first.
+    const factsW = sumW(facts)
+    const showFacts = factsW > 0 && factsW + 9 <= outer
+    const title = fitAtoms(edge.title ?? [], Math.max(1, outer - 9 - (showFacts ? factsW : 0)))
+    // Texts side by side, a space either side (the edge's dashes run up to them).
+    const edgeText = (atoms: Atom[], k: string) => [<Text key={`${k}-l`}>{' '}</Text>, ...atoms.map((a, i) => atomNode(a, `${k}-${i}`)), <Text key={`${k}-r`}>{' '}</Text>]
+
+    // The top edge is one row of text pieces (a dash line with the title and facts spelt into it, one Text row like the tab
+    // bar's), laid over the bordered box's own top row. Its wrapper has no border, so the row sits at the wrapper's top (row 0),
+    // exactly on the box's border row: no negative offset to be clamped, and it comes after the box so it is painted over it.
+    const used = (title.length > 0 ? sumW(title) + 2 : 0) + (showFacts ? factsW + 2 : 0)
+    const fill = Math.max(0, outer - 4 - used)
+    // A box can spell something into the dashes between its title and facts (the plan's step bar), when they have the room;
+    // with too little the same thing goes in as a first row inside the box instead.
+    const midOn = edge.mid !== undefined && fill >= edge.mid.min
+    const kids = edge.mid !== undefined && !midOn ? [edge.mid.fallback, ...(Array.isArray(children) ? children : [children])] : children
+    const line = (text: string, k: string) => (
+      <Text key={k} {...(edge.color !== undefined ? { color: edge.color } : { dimColor: true })}>
+        {text}
+      </Text>
+    )
+
+    return (
+      <Box key={key} flexDirection="column" width={outer} flexShrink={0}>
+        <Box key={`${key}-box`} flexDirection="column" borderStyle="round" {...(edge.color !== undefined ? { borderColor: edge.color } : { borderDimColor: true })} paddingX={1} width={outer} flexShrink={0}>
+          {kids}
+        </Box>
+        <Box key={`${key}-edge`} position="absolute" top={0} left={0} flexDirection="row" flexShrink={0} width={outer}>
+          {line('╭─', `${key}-edge-l`)}
+          {title.length > 0 && (
+            <Box key={`${key}-title`} flexDirection="row" flexShrink={0}>
+              {edgeText(title, `${key}-title-t`)}
             </Box>
           )}
+          {midOn && edge.mid !== undefined ? (
+            <Box key={`${key}-mid`} flexDirection="row" flexShrink={0}>
+              {edge.mid.draw(fill).map((a, i) => atomNode(a, `${key}-mid-${i}`))}
+            </Box>
+          ) : (
+            line('─'.repeat(fill), `${key}-edge-fill`)
+          )}
+          {showFacts && (
+            <Box key={`${key}-facts`} flexDirection="row" flexShrink={0}>
+              {edgeText(facts, `${key}-facts-t`)}
+            </Box>
+          )}
+          {line('─╮', `${key}-edge-r`)}
         </Box>
-      ),
-      notes.length > 0 && (
-        <Box key="usage-notes" flexDirection="column">
-          {notes}
-        </Box>
-      ),
-    ])
-  // A card's heading row: its word on the left, its facts flush right.
-  const cardHead = (key: string, left: RenderChildren, right?: RenderChildren) => (
-    <Box key={key} flexDirection="row">
-      <Box key={`${key}-l`} flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">
-        {left}
       </Box>
-      {right !== undefined && (
-        <Box key={`${key}-r`} flexDirection="row" flexShrink={0} marginLeft={2}>
-          {right}
-        </Box>
-      )}
-    </Box>
-  )
-  // A tab's footer: when it was read, then its secondary links, all dim on one line with " · " between.
-  const footer = (key: string, parts: unknown[]) => (
-    <Box key={key} flexDirection="row" flexWrap="wrap" paddingLeft={2}>
-      {parts.filter(x => x !== false && x !== undefined && x !== null).flatMap((p, i) => (i === 0 ? [p] : [<Text key={`${key}-sep-${i}`} dimColor>{' · '}</Text>, p])) as never}
-    </Box>
-  )
+    )
+  }
+  // The usage box, on every tab: one labelled meter a row, the prompt cache in words on its edge, then the tab's notes (the
+  // usage and throttle lines, the compact offer, the handoff note; only the Agents tab has any).
+  const cacheLeft = facts.cacheLeft
+  const meterFooter = (notes: RenderChildren[]) =>
+    meters.length > 0 || cacheLeft !== undefined || notes.length > 0
+      ? boxed(
+          'footer',
+          { title: [A('usage', { color: METER_TINT })], ...(cacheLeft !== undefined ? { facts: cacheAtoms(cacheLeft) } : {}) },
+          <Box key="usage-rows" flexDirection="column">
+            {meters.length > 0 && (
+              <Box key="usage-row" flexDirection="column">
+                {meters.map(m => (
+                  <Box key={`meter-${m.key}`} flexDirection="row" overflow="hidden">
+                    {meterAtoms(m, IN_W, at).map((a, i) => atomNode(a, `meter-${m.key}-${i}`))}
+                  </Box>
+                ))}
+              </Box>
+            )}
+            {notes.length > 0 && (
+              <Box key="usage-notes" flexDirection="column">
+                {notes}
+              </Box>
+            )}
+          </Box>,
+        )
+      : null
   const tabs: { id: Tab; name: string; mark?: Mark | undefined }[] = [
     { id: 'agents', name: 'Agents', mark: markOf({ n: running, tone: 'busy' }) },
     { id: 'changes', name: 'Git', mark: markOf({ n: changedFiles, tone: 'count' }) },
     { id: 'sessions', name: 'Sessions', mark: markOf({ n: peersWaiting + toSend, tone: 'need' }) },
-    { id: 'learn', name: 'Learn' },
   ]
 
   const openTab = (id: Tab) => {
-    void update($, tab, () => id)
+    void io.update.tab(() => id)
+    // The host inverts whichever Button holds the focus ring (a click leaves it on the tab's cell), which painted a solid block
+    // in the tab. Hand the ring to the tab's hidden key button, which draws nothing, so no tab cell is left inverted.
+    void Promise.resolve(io.focus({ requestId: e.requestId, key: `tab-key-${id}` })).catch(() => undefined)
     if (id === 'sessions') {
       void core.refreshPeers()
       void core.refreshMemory()
     }
     if (id === 'changes') void core.refreshChanges(true)
   }
+  // The tab bar is folder-style, three rows. Every tab has a rounded box top; the shown tab is open at the bottom and joins
+  // what is below, the others sit behind it and the bottom rule runs under them out to the panel's right edge. Counts are
+  // plain numbers after the name (the warning colour when the person is wanted). Too narrow, it gives way in steps: the
+  // others lose their boxes, then names shorten, then the uptime and the others' counts go.
+  const SHORT: Record<Tab, string> = { agents: 'Ag', changes: 'Git', sessions: 'Ses' }
+  const upText = sessionStart !== undefined ? `◷ ${upFor(at - sessionStart)}` : ''
+  const tabsAt = (boxed: boolean, short: boolean, counts: boolean) =>
+    tabs.map(t => {
+      const isOn = t.id === current
+      const name = short ? SHORT[t.id] : t.name
+      const n = t.mark !== undefined && (isOn || counts) ? ` ${t.mark.n}` : ''
+      const label = ` ${name}${n} `
+      const box = isOn || boxed
+      return { t, isOn, box, name, n, label, w: label.length + (box ? 2 : 0) }
+    })
+  const fits = (parts: ReturnType<typeof tabsAt>, withUp: boolean) =>
+    parts.reduce((sum, p) => sum + p.w, 0) + (withUp && upText !== '' ? [...upText].length + 2 : 0) <= width
+  const plans: [boolean, boolean, boolean, boolean][] = [
+    [true, false, true, true],
+    [false, false, true, true],
+    [false, true, true, true],
+    [false, true, true, false],
+    [false, true, false, false],
+  ]
+  const [pBoxed, pShort, pCounts, pUp] = plans.find(([bx, sh, c, up]) => fits(tabsAt(bx, sh, c), up)) ?? plans[plans.length - 1]!
+  const bar = tabsAt(pBoxed, pShort, pCounts)
+  const barW = bar.reduce((sum, p) => sum + p.w, 0)
+  const upShown = pUp && upText !== '' && barW + [...upText].length + 2 <= width
   const header = (
     <Box key="tabs-head" flexDirection="column">
-      {/* one row. The tab shown is bold and underlined, the rest are dim words;
-          no line under it. Their number keys sit on hidden buttons, as a plain button with a key would
-          draw "1:" before its name. */}
-      <Box key="tabs-row" flexDirection="row" columnGap={1}>
-        <Box key="tabs" flexDirection="row" columnGap={2} flexGrow={1} flexShrink={1}>
-          {tabs.map(t => {
-            const isOn = t.id === current
-            const mark = t.mark
-
-            return (
-              <Box key={`tab-box-${t.id}`} flexDirection="row" flexShrink={0}>
-                {/* The panel has no background of its own, so it matches the terminal in any theme. The tab
-                    shown is bold and underlined in the theme's own accent; the rest are dim. */}
-                {isOn ? (
-                  <Button key={`tab-${t.id}`} plain onPress={() => openTab(t.id)}>
-                    <Text bold underline color="suggestion">{mark !== undefined ? `${t.name} (${mark.n})` : t.name}</Text>
-                  </Button>
-                ) : mark?.tone === 'need' ? (
-                  // A number that waits on the person is in the theme's warning colour; the rest match their word.
-                  <Button key={`tab-${t.id}`} plain onPress={() => openTab(t.id)}>
-                    <Text dimColor>{t.name}</Text>
-                    <Text color="warning">{` (${mark.n})`}</Text>
-                  </Button>
-                ) : (
-                  <Button key={`tab-${t.id}`} plain label={mark !== undefined ? `${t.name} (${mark.n})` : t.name} dimColor onPress={() => openTab(t.id)} />
-                )}
-              </Box>
-            )
-          })}
-        </Box>
-        {/* How long the lead duck has been going, at the tab row's end, under the engine's close mark
-            (the mark's own row is outside what a pane draws). */}
-        {sessionStart !== undefined && (
-          <Box key="uptime" flexShrink={0}>
-            <Text dimColor>{`◷ ${upFor(at - sessionStart)}`}</Text>
+      {/* Three rows, each tab a button on each (the whole folder tab is clickable). The number keys sit on hidden buttons,
+          as a plain button with a key would draw "1:" before its name. */}
+      <Box key="tabs-top" flexDirection="row">
+        {bar.map(p => (
+          <Box key={`tab-top-${p.t.id}`} flexDirection="row">
+            {p.box ? <Text color={p.isOn ? PLAN_TINT : undefined} dimColor={!p.isOn}>{`╭${'─'.repeat(p.label.length)}╮`}</Text> : <Text>{' '.repeat(p.w)}</Text>}
+          </Box>
+        ))}
+      </Box>
+      <Box key="tabs-row" flexDirection="row">
+        {bar.map(p => (
+          <Button key={`tab-${p.t.id}`} plain hover={{ scope: `tab-${p.t.id}`, inverse: p.isOn }} onPress={() => openTab(p.t.id)}>
+            {p.isOn && <Text color={PLAN_TINT}>│</Text>}
+            {!p.isOn && p.box && <Text>{' '}</Text>}
+            <Text bold={p.isOn} inverse={p.isOn} dimColor={!p.isOn}>{` ${p.name}`}</Text>
+            {p.n !== '' && (
+              <Text inverse={p.isOn} dimColor={!p.isOn && p.t.mark?.tone !== 'need'} color={p.t.mark?.tone === 'need' ? 'warning' : undefined}>{p.n}</Text>
+            )}
+            <Text inverse={p.isOn}>{' '}</Text>
+            {p.isOn && <Text color={PLAN_TINT}>│</Text>}
+            {!p.isOn && p.box && <Text>{' '}</Text>}
+          </Button>
+        ))}
+        {upShown && (
+          <Box key="uptime" flexDirection="row" flexShrink={0}>
+            <Text>{' '.repeat(width - barW - [...upText].length)}</Text>
+            <Text dimColor>{upText}</Text>
           </Box>
         )}
+      </Box>
+      <Box key="tabs-base" flexDirection="row">
+        {(() => {
+          let used = 0
+          const cells = bar.map(p => {
+            used += p.w
+            return p.isOn ? (
+              <Box key={`tab-base-${p.t.id}`} flexDirection="row">
+                <Text color={PLAN_TINT}>{'╯'}</Text>
+                <Text>{' '.repeat(p.label.length)}</Text>
+                <Text color={PLAN_TINT}>{'╰'}</Text>
+              </Box>
+            ) : (
+              <Box key={`tab-base-${p.t.id}`} flexDirection="row">
+                <Text dimColor>{'─'.repeat(p.w)}</Text>
+              </Box>
+            )
+          })
+          return [...cells, <Text key="tabs-rule" dimColor>{'─'.repeat(Math.max(0, width - used))}</Text>]
+        })()}
       </Box>
       {core.newer !== undefined && (
         <Box key="newer" flexDirection="row" columnGap={1} flexWrap="wrap">
@@ -535,365 +823,214 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
             label="dismiss"
             onPress={() => {
               core.dismissWelcome()
-              $.ui.invalidate('ui.render')
+              io.invalidate()
             }}
           />
         </Box>
       )}
       <Box key="tab-keys" display="none">
         {tabs.map((t, i) => (
-          <Button key={`tab-key-${t.id}`} label={t.name} hotkey={String(i + 1)} onPress={() => openTab(t.id)} />
+          <Button key={`tab-key-${t.id}`} label={t.name} hotkey={String(i + 1)} onPress={keyed(() => openTab(t.id))} />
         ))}
       </Box>
     </Box>
   )
 
   // ---------------------------------------------------------- Agents
+  // Herd: three rounded boxes. The lead duck's (its model on the edge), the plan (its count on the edge; each helper under the
+  // step it works on) and the usage box at the foot. One dim level; colour only for state. Every row is placed on the box's
+  // own columns (IN_W), so the rows line up at any width. Actions are keys, shown in a line under the boxes.
   const agentsBody = async () => {
-    // The task, less its "(branch …)"; the branch (as the task names it, else the one the Git tab shows); and
-    // the lead duck's own "now:", its latest step or waiting on the helpers it started.
-    const { named, steps, title, branch, leadDoing } = await leadTop($, core)
-    const chosen = await read($, selected)
-    const view = helpers.find(a => a.id === chosen)
-    const pick = await read($, helperModel)
-    const showModels = await read($, modelsOpen)
-    const usedLooks = Math.min(await read($, looks), core.quickLooks)
-    const openReport = await read($, reportOpen)
-    const openSteps = await read($, stepsOpen)
-    const isHandedOff = await read($, handedOff)
-    const lined = await read($, queue)
-    // Helpers at work (or just done, still reacting) one by one, newest first; the finished
-    // ones under the task they worked for: the current task's always open, under the running ones with no heading
-    // of its own; an earlier task's folded under its title, opened or folded by a press; a group holding the open
-    // helper stays open.
-    const lastActive = (a: AgentView) => (a.status === 'running' ? Infinity : (a.endedAt ?? a.startedAt))
-    const newestFirst = (list: AgentView[]) => list.map((a, i) => ({ a, i })).sort((x, y) => lastActive(y.a) - lastActive(x.a) || y.i - x.i).map(x => x.a)
-    const isLive = (a: AgentView) => a.status === 'running' || (a.endedAt !== undefined && at - a.endedAt < REACT_MS)
-    const live = newestFirst(helpers.filter(isLive))
-    const flipped = await read($, groupsFlipped)
-    const groups = [...newestFirst(helpers.filter(a => !isLive(a))).reduce((m, a) => m.set(a.task ?? 'Earlier work', [...(m.get(a.task ?? 'Earlier work') ?? []), a]), new Map<string, AgentView[]>())].map(
-      ([name, list]) => ({ name, list, isHere: name === (title ?? 'Earlier work'), isOpen: name === (title ?? 'Earlier work') || flipped.includes(name) || list.some(a => a.id === chosen) }),
-    )
-    const shown = [...live, ...groups.flatMap(g => (g.isOpen ? g.list : []))]
-    // The name column: as wide as the longest name listed, so short names leave no gap.
-    const doneSteps = steps.filter(p => p.state === 'done').length
-    const showDone = await read($, planDoneOpen)
-    // Since when the lead duck (or any helper) has been at work, for the super duck.
-    const busySince = core.leadSince ?? (helpers.some(a => a.status === 'running') ? Math.min(...helpers.filter(a => a.status === 'running').map(a => a.startedAt)) : undefined)
-    // Each helper's duck: what it is doing now and how it is getting on.
-    const duckOf = (a: AgentView) => {
-      const isRunning = a.status === 'running'
-      const lastStep = a.steps[a.steps.length - 1]
-      // A helper that just finished keeps its duck a moment, to jump for joy or droop.
-      const ended = a.endedAt !== undefined && !isRunning ? { ok: a.status === 'done', ms: at - a.endedAt } : undefined
-      const hasDuck = isRunning || (ended !== undefined && ended.ms < REACT_MS)
-      const failed = isRunning ? failedStep(a) : undefined
-      const failedMs = failed?.endedAt !== undefined ? at - failed.endedAt : undefined
-      const noteMs = a.told !== undefined ? at - a.told.at : undefined
-      const scene: DuckScene = {
-        at,
-        bird: /haiku/i.test(a.model ?? '') ? 'duckling' : /opus/i.test(a.model ?? '') ? 'drake' : 'duck',
-        action: lastStep !== undefined ? actionOfStep(lastStep.tool, lastStep.text) : actionOfKind(helperKind(`${a.description} ${a.why ?? ''}`)),
-        seed: a.id,
-        color: a.color,
-        ...core.lookOf(a.color, a.letter),
-        quietMs: quietOf(a, at),
-        ...(noteMs !== undefined ? { noteMs } : {}),
-        ...(ended !== undefined ? { ended } : {}),
-        ...(failedMs !== undefined ? { failedMs } : {}),
-        isAsking: isRunning && a.asking !== undefined,
-        isCalm,
-        isMoving: hasDuck,
-        ...(/opus/i.test(a.model ?? '') ? { isOpus: true } : {}),
-        ...(isRunning && core.stuckCheck(a.id)?.isEscalated === true ? { stuck: 'told' as const } : isRunning && core.stuckCheck(a.id)?.askedAt !== undefined ? { stuck: 'asked' as const } : {}),
-      }
-
-      return { scene, hasDuck, failed, failedMs }
-    }
-
+    const { named, steps, title, branch, leadDoing } = await leadTop(io, core)
+    const chosen = await io.read.selected()
+    const pickedId = await io.read.picked()
+    const openReport = await io.read.reportOpen()
+    const openSteps = await io.read.stepsOpen()
+    const pick = await io.read.helperModel()
+    const showModels = await io.read.modelsOpen()
+    const lined = await io.read.queue()
+    const stopping = await io.read.stopAsk()
+    const memoryOf = core.planMemory
     const planDone = steps.length > 0 && steps.every(p => p.state === 'done')
-    const helpersToday = helpers.filter(a => dayOf(a.startedAt) === dayOf(at)).length
-    // The plan done on a branch: a PR in one press, shown before anything's pushed. The tab's one primary button.
-    const openPr =
-      planDone && branch !== undefined && !/^(main|master|develop|trunk)$/.test(branch) && (
-        <Box key="open-pr" flexDirection="row" columnGap={2}>
-          <Button
-            key="open-pr-btn"
-            label="Open PR"
-            variant="primary"
-            onPress={() =>
-              void $.prompt.submit({
-                text: `Open a PR for the branch ${branch}. Have a helper run the project's checks, then write the PR's title and description from this task's plan and the helpers' reports: what it does and why, plainly, and how it was tested. Show me the title and description, and wait for me to say push before you push or open anything.`,
-                asUser: true,
-              })
-            }
-          />
-          <Box key="open-pr-t" flexShrink={1}>
-            <Text dimColor wrap="truncate-end">runs the checks, writes it up; nothing is pushed yet</Text>
-          </Box>
+    const busySince = core.leadSince ?? (helpers.some(a => a.status === 'running') ? Math.min(...helpers.filter(a => a.status === 'running').map(a => a.startedAt)) : undefined)
+    const isBusy = busySince !== undefined
+
+    // ---- the grid, inside a box: col 0 the mark, 2 the titles, helper ducks under them, times flush right at END
+    const MARK = 0
+    const TITLE = 2
+    const HIND = 1
+    const END = IN_W - 1
+    const live = BAND_COLORS.now
+
+    // A row from [column, atoms] placements, the gaps filled with spaces. One that would overlap its neighbour goes.
+    const rowOf = (key: string, items: [number, Atom | Atom[]][], base = 0, wrap = false) => {
+      let cursor = base
+      const kids: RenderChildren[] = []
+      ;[...items]
+        .sort((x, y) => x[0] - y[0])
+        .forEach(([col, content], i) => {
+          const atoms = [content].flat()
+          if (col < cursor) return
+          if (col > cursor) kids.push(<Text key={`${key}-g${i}`}>{' '.repeat(col - cursor)}</Text>)
+          atoms.forEach((a, j) => kids.push(atomNode(a, `${key}-${i}-${j}`)))
+          cursor = col + atoms.reduce((n, a) => n + a.w, 0)
+        })
+
+      return (
+        <Box key={key} flexDirection="row" {...(wrap ? { flexWrap: 'wrap' as const } : { overflow: 'hidden' as const })}>
+          {kids}
         </Box>
       )
-    // The compact offer and what follows it, each a block of rows held together by a ▎ edge in its tone: the ctx
-    // meter's while offered (amber filling, red nearly full), violet while compacting, green once compacted or handed off.
-    // A fill bar draws the window: the head compacting keeps (green, or the given tint), the rest of what's used in
-    // the tone (what it frees), free space dim.
-    const ctxMeter = meters.find(m => m.key === 'context')
-    const ctxTokens = facts.usage?.context.tokens ?? core.contextTokens
-    const ctxWindow = facts.usage?.context.window ?? 0
-    // The estimate: the share this session's last compaction kept, else a rough guess; always marked "~".
-    const keepShare = core.compactRatio ?? COMPACT_GUESS
-    const keepTokens = Math.round(ctxTokens * keepShare)
-    const fillBar = (key: string, used: number, keep: number, tone: string, keepTint = 'success') => {
-      if (ctxWindow <= 0) return []
-      const usedCells = Math.min(FILL_CELLS, Math.round((used / ctxWindow) * FILL_CELLS))
-      const keepCells = Math.min(FILL_CELLS, Math.max(1, Math.round((keep / ctxWindow) * FILL_CELLS)))
-
-      return [
-        <Text key={`${key}-keep`} color={keepTint}>{'━'.repeat(keepCells)}</Text>,
-        <Text key={`${key}-free`} color={tone}>{'━'.repeat(Math.max(0, usedCells - keepCells))}</Text>,
-        <Text key={`${key}-room`} dimColor>{'─'.repeat(FILL_CELLS - Math.max(usedCells, keepCells))}</Text>,
-      ]
     }
-    // One row of a block: the edge, its text cut short when narrow, its actions flush right.
-    const blockRow = (key: string, tone: string, left: RenderChildren[], right: RenderChildren[] = []) => (
-      <Box key={key} flexDirection="row" columnGap={3}>
-        <Box key={`${key}-t`} flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">
-          <Text key={`${key}-edge`} color={tone}>▎ </Text>
-          {left}
-        </Box>
-        {right}
-      </Box>
-    )
-    // A block's headline, its words padded so the bars line up.
-    const headline = (key: string, text: string, tone: string) => <Text key={key} color={tone} bold>{text.padEnd(20)}</Text>
-    // An action as a key and a word: the main one with a bold violet key and a bold word, the other dim.
-    const action = (key: string, label: string, letter: string, onPress: () => void, isMain: boolean) =>
-      isMain ? (
-        <Button key={key} plain label={label} onPress={onPress}>
-          <Text color={USAGE_TINT} bold>{letter}</Text>
-          <Text bold>{` ${label}`}</Text>
-        </Button>
-      ) : (
-        <Button key={key} plain dimColor label={label} onPress={onPress}>
-          <Text dimColor>{`${letter} ${label}`}</Text>
-        </Button>
-      )
-    const close = (key: string, onPress: () => void) => (
-      <Button
-        key={key}
-        plain
-        dimColor
-        label="×"
-        onPress={() => {
-          onPress()
-          $.ui.invalidate('ui.render')
-        }}
-      />
-    )
-    // The keys on hidden buttons, as the tabs' number keys are: there only while their block shows.
-    const hiddenKeys = (key: string, keys: { label: string; hotkey: string; onPress: () => void }[]) => (
-      <Box key={key} display="none">
-        {keys.map(k => (
-          <Button key={`${key}-${k.hotkey}`} label={k.label} hotkey={k.hotkey} onPress={k.onPress} />
-        ))}
-      </Box>
-    )
-    const compactNow = () => void core.compactLead(title ?? '')
-    const handOff = () => void core.writeHandoff()
-    const hasHandoffNote = core.handoffNote !== undefined && !core.handoffNoteHidden
-    // Offered once the plan is done and the lead duck rests, as the ctx meter turns amber (METER_LINES in band.ts);
-    // not while the handoff note stands in for it.
-    const isOffered =
-      planDone && core.leadSince === undefined && ctxMeter !== undefined && ctxMeter.tone !== 'calm' && ctxTokens > 0 && core.compactHiddenFor !== (title ?? '') && !hasHandoffNote
-    const offerTone = ctxMeter?.tone === 'error' ? 'error' : 'warning'
-    // Why now, in a few words: nearly full, the cache gone cold (the next turn pays for it all), else the cost of
-    // each turn and what compacting saves.
-    const saving = Math.round(1 / keepShare)
-    const reason =
-      ctxMeter?.tone === 'error'
-        ? [<Text key="why-left" color="error" bold>{`${Math.max(0, 100 - ctxMeter.pct)}% left`}</Text>, <Text key="why-t" dimColor>{' · compact before it fills mid-task'}</Text>]
-        : facts.cacheLeft !== undefined && facts.cacheLeft <= 0
-          ? [<Text key="why-cold" color={BAND_COLORS.cold} bold>cache cold</Text>, <Text key="why-t" dimColor>{` · next turn pays full price for ${kTokens(ctxTokens)}`}</Text>]
-          : [<Text key="why-t" dimColor>{`every turn re-reads all ${kTokens(ctxTokens)}`}</Text>, ...(saving >= 2 ? [<Text key="why-sep" dimColor>{' · '}</Text>, <Text key="why-gain">{`~${saving}× less after`}</Text>] : [])]
-    const compactBlock = core.isCompacting
-      ? [
-          blockRow('compact-busy', USAGE_TINT, [
-            headline('compact-busy-h', '◐ compacting', USAGE_TINT),
-            ...fillBar('compact-busy-bar', ctxTokens, keepTokens, USAGE_TINT, USAGE_TINT),
-            <Text key="compact-busy-gap">{'  '}</Text>,
-            <Text key="compact-busy-from" color={USAGE_TINT} bold>{kTokens(ctxTokens)}</Text>,
-            <Text key="compact-busy-to" dimColor>{' → …'}</Text>,
-          ]),
-          blockRow('compact-busy-why', USAGE_TINT, [<Text key="compact-busy-t" dimColor>haiku is writing the summary, with the task and its plan</Text>]),
-        ]
-      : isOffered
-        ? [
-            blockRow('compact-offer', offerTone, [
-              headline('compact-h', ctxMeter?.tone === 'error' ? 'context nearly full' : 'context filling', offerTone),
-              ...fillBar('compact-bar', ctxTokens, keepTokens, offerTone),
-              <Text key="compact-gap">{'  '}</Text>,
-              <Text key="compact-from" color={offerTone} bold>{kTokens(ctxTokens)}</Text>,
-              <Text key="compact-arrow" dimColor>{' → '}</Text>,
-              <Text key="compact-to" color="success" bold>{`~${kTokens(keepTokens)}`}</Text>,
-            ]),
-            blockRow('compact-why', offerTone, reason, [
-              action('compact-go', 'compact', 'c', compactNow, true),
-              action('handoff-go', core.isHandingOff ? 'writing…' : 'hand off', 'h', handOff, false),
-              close('compact-hide', () => core.hideCompactOffer(title ?? '')),
-            ]),
-            hiddenKeys('compact-keys', [
-              { label: 'Compact', hotkey: 'c', onPress: compactNow },
-              { label: 'Hand off', hotkey: 'h', onPress: handOff },
-            ]),
-          ]
-        : planDone && core.leadSince === undefined && core.compacted !== undefined && core.compacted.task === (title ?? '')
-          ? [
-              blockRow(
-                'compacted',
-                'success',
-                [
-                  headline('compacted-h', '✓ compacted', 'success'),
-                  ...(core.compacted.to !== undefined ? fillBar('compacted-bar', core.compacted.to, core.compacted.to, 'success') : []),
-                  <Text key="compacted-gap">{'  '}</Text>,
-                  <Text key="compacted-from" dimColor>{kTokens(core.compacted.from)}</Text>,
-                  ...(core.compacted.to !== undefined
-                    ? [
-                        <Text key="compacted-arrow" dimColor>{' → '}</Text>,
-                        <Text key="compacted-to" color="success" bold>{kTokens(core.compacted.to)}</Text>,
-                        <Text key="compacted-freed" dimColor>{` · ${kTokens(Math.max(0, core.compacted.from - core.compacted.to))} freed`}</Text>,
-                      ]
-                    : []),
-                ],
-                [close('compacted-hide', () => core.hideCompacted())],
-              ),
-            ]
-          : []
-    // The handoff file once written: what a fresh chat does with it, fresh chat the one action (f).
-    const freshChat = () => void core.startFresh(core.handoffNote?.name ?? 'HANDOFF.md')
-    const handoffBlock =
-      hasHandoffNote && core.handoffNote !== undefined
-        ? [
-            blockRow('handoff-done', 'success', [headline('handoff-done-h', '✓ handoff written', 'success'), <Text key="handoff-done-name">{core.handoffNote.name}</Text>]),
-            blockRow('handoff-done-why', 'success', [<Text key="handoff-done-t" dimColor>a fresh chat clears this one, reads it and carries on</Text>], [action('handoff-fresh', 'fresh chat', 'f', freshChat, true), close('handoff-hide', () => core.hideHandoffNote())]),
-            hiddenKeys('handoff-keys', [{ label: 'Fresh chat', hotkey: 'f', onPress: freshChat }]),
-          ]
-        : []
-    // What goes with the context and usage, one row each: the compact offer, the handoff note, the throttle, usage.
-    const usageNotes = [
-      ...compactBlock,
-      ...handoffBlock,
-      core.throttleLine(at) !== undefined && <Text key="throttle" {...(core.throttleLevel > 0 ? { color: 'warning' } : { dimColor: true })} wrap="truncate-end">{core.throttleLine(at)}</Text>,
-      ...core.throttleWarnings.map(w => (
-        <Box key={`warn-${w.key}`} flexDirection="row" overflow="hidden">
-          <Text dimColor>Usage </Text>
-          <Text color="warning">{`${w.pct}%`}</Text>
-          <Text dimColor wrap="truncate-end">{` of your ${w.label} limit${w.resetsAt !== null ? ` · resets ${whenAt(w.resetsAt, at)}` : ''}`}</Text>
-        </Box>
-      )),
-    ].filter(x => x !== false && x !== undefined && x !== null)
+    const blankRow = (key: string) => <Box key={key} height={1} />
+    const right = (end: number, atoms: Atom | Atom[]): [number, Atom[]] => {
+      const list = [atoms].flat()
 
-    // The super duck: the lead duck's, at rest or at work, or a duck jumping for joy as the plan finishes.
+      return [end - list.reduce((n, a) => n + a.w, 0) + 1, list]
+    }
+    const clipTo = (text: string, room: number) => clipText(text, Math.max(1, room))
+
+    // A step's whole text over as many rows as it needs: the mark and the first line (with the right-hand columns) on the
+    // first row, the rest under the text, not under the mark.
+    const stepRows = (key: string, mark: Atom, text: string, style: Style, room: number, rest: [number, Atom | Atom[]][]) =>
+      wrapWords(plainText(text), Math.max(1, room)).map((line, i) => rowOf(i === 0 ? key : `${key}-c${i}`, i === 0 ? [[MARK, mark], [TITLE, A(line, style)], ...rest] : [[TITLE, A(line, style)]]))
+    const pieceAtoms = (pieces: Piece[]) => pieces.map(p => A(p.text, { ...(p.color !== undefined ? { color: p.color } : {}), ...(p.bold === true ? { bold: true } : {}), ...(p.dim === true ? { dim: true } : {}) }))
+
+    // ---- the helpers on show, by step
+    const isHeld = (a: AgentView) => a.status === 'done' && a.endedAt !== undefined && at - a.endedAt < HOLD_MS
+    const onShow = helpers.filter(a => a.status === 'running' || isHeld(a)).sort((x, y) => x.startedAt - y.startedAt)
+    const earlier = memoryOf.earlier
+    const earlierSteps = earlier?.steps ?? []
+    const placed = new Map<number, AgentView[]>()
+    const placedEarlier = new Map<number, AgentView[]>()
+    const loose: AgentView[] = []
+    const firstDoing = steps.findIndex(p => p.state === 'doing')
+    const add = (map: Map<number, AgentView[]>, i: number, a: AgentView) => map.set(i, [...(map.get(i) ?? []), a])
+    for (const a of onShow) {
+      const text = core.stepOf(a.id)
+      const i = steps.findIndex(p => p.text === text)
+      const j = i >= 0 || text === undefined ? -1 : earlierSteps.findIndex(p => p.text === text && p.state !== 'done')
+      if (i >= 0) add(placed, i, a)
+      else if (j >= 0) add(placedEarlier, j, a)
+      else if (firstDoing >= 0) add(placed, firstDoing, a)
+      else loose.push(a)
+    }
+    // A step with a helper on it (or one just finished, held a few seconds) shows as under way.
+    const shownSteps = steps.map((p, i) => ({ ...p, state: (placed.get(i)?.length ?? 0) > 0 ? ('doing' as const) : p.state, isNew: isNewStep(memoryOf, p.text, at) }))
+    const doneShown = shownSteps.filter(p => p.state === 'done').length
+
+    // Helper trouble stays with the lead duck: stopped ones with a retry, asking, quiet, clashes. All dim.
+    const stopped = helpers.filter(a => {
+      if (a.status !== 'failed' || a.endedAt === undefined || at - a.endedAt > STOPPED_MS) return false
+      if (a.task !== undefined && title !== null && a.task !== title && a.task !== named) return false
+      if (helpers.some(h => h.id !== a.id && h.description === a.description && h.startedAt > a.startedAt)) return false
+      const stepText = core.stepOf(a.id)
+
+      return !(stepText !== undefined && steps.some(p => p.text === stepText && p.state === 'done'))
+    })
+    const stoppedNewest = [...stopped].sort((x, y) => (y.endedAt ?? 0) - (x.endedAt ?? 0))
+    const retryFirst = stoppedNewest[0]
+
+    // The visible helpers in the order drawn (j and k move through them), and the one t, w and x act on.
+    const order = [...shownSteps.flatMap((_, i) => placed.get(i) ?? []), ...loose, ...[...placedEarlier.entries()].sort((x, y) => x[0] - y[0]).flatMap(([, list]) => list)]
+    const target = order.find(a => a.id === pickedId) ?? order.find(a => a.id === chosen) ?? order.find(a => a.status === 'running') ?? order[0]
+    const noArt = core.noArt === true
+    const helperCols = noArt ? 0 : helperColumns(core.activeTheme, isZoomed)
+    // With no pictures the text starts where the step titles do.
+    const textBase = noArt ? TITLE : HIND + helperCols + 1
+
+    // ---- the lead duck's box: the duck, then the task (two rows), what the lead is doing (one), the project line
     const isFinishing = core.planDoneAt !== undefined && at - core.planDoneAt < FINISH_MS
     const superView = (
-      core.planDoneAt !== undefined && at - core.planDoneAt < FINISH_MS
+      isFinishing && core.planDoneAt !== undefined
         ? { what: 'helper', scene: { at, bird: 'duck', action: 'type', color: LEAD_COLOR, breed: 0, ...(core.activeTheme !== undefined ? { theme: helperArt(core.activeTheme, 0) } : {}), ended: { ok: true, ms: at - core.planDoneAt }, isMoving: true }, isQuiet: false }
         : { what: 'super', ...(busySince === undefined ? {} : { busyMs: at - busySince }), helpers: running, ...(core.activeTheme !== undefined && leadArt(core.activeTheme) !== undefined ? { theme: leadArt(core.activeTheme) } : {}) }
     ) as DuckView
-    // The branch shows once, on the project line (✓ or ●); the subtitle names the task's branch only when it differs
-    // (another worktree's, say).
+    const leadCols = noArt ? -2 : isFinishing ? Math.max(leadColumns(core.activeTheme, isZoomed), helperCols) : leadColumns(core.activeTheme, isZoomed)
+    const L = leadCols + 2 // 0 with no pictures: the text starts at the box's edge
+    const room = Math.max(8, IN_W - L)
     const bandBranch = facts.git?.branch ?? null
     const taskBranch = branch !== undefined && branch !== bandBranch ? branch : undefined
-    // Grouped by rounded cards, stacked with no row between them, each the panel's width: inside, a border and one column of
-    // padding either side.
-    const inner = Math.max(16, width - 4)
-    // The picture columns follow the theme's frame sizes (the ducks': 14 for the lead, 10 for a helper).
-    const helperCols = helperColumns(core.activeTheme)
-    const leadCols = isFinishing ? Math.max(leadColumns(core.activeTheme), helperCols) : leadColumns(core.activeTheme)
-    const textCols = Math.max(8, inner - leadCols - 2)
-    const isBusy = busySince !== undefined
-    const blank = (key: string) => <Box key={key} height={1} />
-
-    // 1. The lead duck's card. The super duck (in place of the Claude icon) is calm while the lead duck waits, powers
-    // up when work starts, and keeps a spiky aura while it or its helpers work: gold, red with two helpers at once,
-    // blue with three, blue with bits of red flame with four or more. At rest it's side-on, now and then looking at
-    // you. Beside it: the task bold, idle or working on the right; what the lead duck does now (only while it works),
-    // else the task's branch and quick looks (nothing when there are none); the project line; the model, its effort and the helpers'
-    // model picker.
     const leadModel = facts.model === '' ? [] : [{ key: 'lead-model', text: shortModel(facts.model), color: BAND_COLORS.model } as Piece]
     if (leadModel.length > 0 && facts.effort !== undefined) {
-      const style = effortStyle(facts.effort)
-      leadModel.push({ key: 'lead-effort-gap', text: ' ' }, { key: 'lead-effort', text: facts.effort, ...style })
+      leadModel.push({ key: 'lead-effort-gap', text: ' ' }, { key: 'lead-effort', text: facts.effort, ...effortStyle(facts.effort) })
     }
-    const topCard = card('top', LEAD_TINT, [
-      <Box key="task" flexDirection="row" columnGap={2}>
-        <Box key="super-duck" flexDirection="column" flexShrink={0} width={leadCols}>
-          {duckOn('super-duck-view', superView)}
+    const ctxMeter = meters.find(m => m.key === 'context')
+    const leadRow = (key: string, items: [number, Atom | Atom[]][], wrap = false) => rowOf(key, items, L, wrap)
+    // The title wraps to two rows, the second cut with "…" when it is longer still.
+    const titleWords = wrapWords(plainText(title ?? 'No task yet'), room)
+    const titleLines = titleWords.length > 2 ? [titleWords[0] ?? '', clipTo(titleWords.slice(1).join(' '), room)] : titleWords
+    const leadLines: RenderChildren[] = titleLines.map((line, i) => leadRow(i === 0 ? 'lead-title' : 'lead-title-2', [[L, A(line, { bold: true })]]))
+    const pieces = projectPieces(facts, room - (taskBranch !== undefined ? 3 + cells(plainText(taskBranch)) + 4 : 0))
+    const projectAtoms = [...pieceAtoms(pieces), ...(taskBranch !== undefined ? [dimAtom(pieces.some(p => p.text !== '') ? '  on ' : 'on '), A(plainText(taskBranch), { color: 'suggestion' })] : [])]
+    if (projectAtoms.length > 0) leadLines.push(leadRow('lead-project', [[L, projectAtoms]]))
+    // One row for what the lead duck is doing; the hint before there is a task.
+    if (named === null) leadLines.push(leadRow('lead-hint', [[L, dimAtom(clipTo('Type /duckherd and what you want done.', room))]]))
+    else if (isBusy) leadLines.push(leadRow('lead-now', [[L, [A('● ', { color: live }), dimAtom(clipTo(leadDoing, room - 2))]]]))
+    else if (core.parkedSince !== undefined) {
+      // Parked: the whole line wraps to at most two rows, "parked" in colour.
+      const parked = wrapWords(`parked · cache cold since ${parkTime(core.parkedSince)} · next turn pays full price · e warm`, room)
+      const rest = parked.length > 2 ? [parked[0] ?? '', clipTo(parked.slice(1).join(' '), room)] : parked
+      rest.forEach((line, i) => leadLines.push(leadRow(i === 0 ? 'lead-now' : 'lead-now-2', [[L, i === 0 && line.startsWith('parked') ? [A('parked', { color: 'suggestion' }), dimAtom(line.slice(6))] : dimAtom(line)]])))
+    }
+    else leadLines.push(leadRow('lead-now', [[L, planDone ? [A('✓ done', { color: 'success' }), dimAtom(' · your turn')] : [dimAtom('● idle')]]]))
+    // Which model helpers run on: only when it is not the lead duck's pick, or while m has the choices open (a click picks
+    // one too). m moves through the choices.
+    if (showModels) {
+      const picks: Atom[] = HELPER_CHOICES.flatMap((c, i) => {
+        const choose = async () => {
+          await core.setHelperModel(c)
+          await io.update.modelsOpen(() => false)
+        }
+        const name = c === 'auto' ? 'lead duck picks' : MODEL_NAMES[c]
+
+        return [...(i > 0 ? [A(' ')] : []), P(`model-${c}`, name, () => void choose(), c === pick ? { bold: true, color: 'suggestion' } : { dim: true })]
+      })
+      leadLines.push(leadRow('lead-model-row', [[L, [dimAtom('helpers '), ...picks]]], true))
+    } else if (pick !== 'auto') leadLines.push(leadRow('lead-model-row', [[L, [dimAtom('helpers run on '), A(MODEL_NAMES[pick], { color: 'suggestion' })]]]))
+    // Trouble is one dim line under the lead duck, never coloured: the lead duck is the one that asks for the person.
+    type Trouble = { mark?: Atom; text: string; tail?: Atom[] }
+    const trouble: Trouble[] = []
+    if (ctxMeter !== undefined && ctxMeter.pct >= NEAR_PCT) trouble.push({ text: ctxMeter.pct >= 100 ? 'Context is full · compact before the next turn' : `Context is nearly full, ${ctxMeter.pct}% used · compact before it fills mid-task` })
+    for (const a of helpers.filter(h => h.status === 'running' && h.asking !== undefined)) trouble.push({ text: `${a.letter} is waiting for your OK: ${plainText(a.asking?.text ?? '').replace(/\s+/g, ' ')}` })
+    for (const a of stoppedNewest) {
+      const failed = failedStepOf(a)
+      trouble.push({
+        mark: A('✗ ', { color: 'error' }),
+        text: `${a.letter} stopped after ${shortTime((a.endedAt ?? at) - a.startedAt)}${failed !== undefined ? ` · failed at: ${plainText(failed.text).replace(/\s+/g, ' ')}` : ''}`,
+        tail: [dimAtom(' · '), P(`retry-${a.id}`, 'retry', () => core.retryHelper(a), { dim: true })],
+      })
+    }
+    for (const a of helpers.filter(h => h.status === 'running' && h.asking === undefined)) {
+      const check = core.stuckCheck(a.id)
+      const quiet = quietOf(a, at)
+      if (quiet < ASLEEP_MS && check?.askedAt === undefined && check?.isEscalated !== true) continue
+      trouble.push({ text: `${a.letter} has been quiet for ${shortTime(quiet)}${check?.isEscalated === true ? ' · the lead duck is checking on it' : check?.askedAt !== undefined ? ' · the lead duck asked it where it is' : ''}` })
+    }
+    for (const c of core.clashes) trouble.push({ text: `${c} · the lead duck sorts it out` })
+    trouble.slice(0, 4).forEach((t, i) => {
+      const fixed = (t.mark?.w ?? 0) + (t.tail ?? []).reduce((n, a) => n + a.w, 0)
+      leadLines.push(leadRow(`trouble-${i}`, [[L, [...(t.mark !== undefined ? [t.mark] : []), dimAtom(clipTo(t.text, room - fixed)), ...(t.tail ?? [])]]]))
+    })
+
+    const duckBlock = (key: string, view: DuckView) => duckOn(key, view)
+    const superDuck = noArt ? undefined : duckBlock('super-duck-view', superView)
+    const leadBlock = (
+      <Box key="lead" flexDirection="row">
+        {superDuck !== undefined ? (
+          <Box key="super-duck" flexDirection="column" flexShrink={0} width={L}>
+            {superDuck.node}
+          </Box>
+        ) : null}
+        <Box key="lead-text" flexDirection="column" flexGrow={1} flexShrink={1}>
+          {leadLines}
         </Box>
-        <Box key="task-text" flexDirection="column" flexGrow={1} flexShrink={1}>
-          <Box key="task-name" flexDirection="row">
-            <Box key="task-title" flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">
-              <Text bold wrap="truncate-end">{plainText(title ?? 'No task yet')}</Text>
-              {planDone && <Text color="success">{'  ✓ done'}</Text>}
-            </Box>
-            <Box key="task-state" flexShrink={0} marginLeft={2}>
-              {isBusy ? <Text color="warning">● working</Text> : <Text dimColor>● idle</Text>}
-            </Box>
-          </Box>
-          {named === null ? (
-            <Text key="task-sub" dimColor>Type /duckherd and what you want done.</Text>
-          ) : taskBranch !== undefined || !isHandedOff ? (
-            // The task's branch (only when it isn't the project line's) and the quick looks left.
-            <Box key="task-status" flexDirection="row" overflow="hidden">
-              {taskBranch !== undefined && <Text dimColor>on </Text>}
-              {taskBranch !== undefined && <Text color="suggestion" wrap="truncate-end">{plainText(taskBranch)}</Text>}
-              {!isHandedOff && <Text dimColor>{`${taskBranch !== undefined ? ' · ' : ''}quick looks ${usedLooks}/${core.quickLooks}`}</Text>}
-            </Box>
-          ) : (
-            null
-          )}
-          <Box key="task-project" flexDirection="row" overflow="hidden">
-            {projectPieces(facts, textCols).map(textOf)}
-          </Box>
-          {/* The lead duck's model and effort, then which model helpers run on: always here, the one chosen; its
-              arrow opens the others in its place (plain words, the chosen one bold in the accent, no background),
-              and a pick folds them away. */}
-          <Box key="model-pick" flexDirection="row" flexWrap="wrap">
-            {leadModel.map(textOf)}
-            <Text key="helpers-word" dimColor>{leadModel.length > 0 ? '  ·  helpers ' : 'helpers '}</Text>
-            {showModels ? (
-              <Box key="model-choices" flexDirection="row" columnGap={1} flexWrap="wrap">
-                {HELPER_CHOICES.map(c => {
-                  const choose = async () => {
-                    await core.setHelperModel(c)
-                    await update($, modelsOpen, () => false)
-                  }
-                  const name = c === 'auto' ? 'lead duck picks' : MODEL_NAMES[c]
-                  return c === pick ? (
-                    <Button key={`model-${c}`} plain onPress={() => void choose()}>
-                      <Text bold color="suggestion">{name}</Text>
-                    </Button>
-                  ) : (
-                    <Button key={`model-${c}`} plain dimColor label={name} onPress={() => void choose()} />
-                  )
-                })}
-                <Button key="models-close" plain dimColor label="▴" onPress={() => void update($, modelsOpen, () => false)} />
-              </Box>
-            ) : (
-              <Button key="models-toggle" plain dimColor label={`${pick === 'auto' ? 'lead duck picks' : helperLabel(pick)} ▾`} onPress={() => void update($, modelsOpen, () => true)} />
-            )}
-          </Box>
-          {/* What the lead duck is doing now, like a helper's, last in the block; at rest the plan below shows what's next. */}
-          {named !== null && core.leadSince !== undefined && (
-            <Box key="task-now" flexDirection="row" overflow="hidden">
-              <Text color={BAND_COLORS.now}>{'› '}</Text>
-              <Text dimColor wrap="truncate-end">{leadDoing}</Text>
-            </Box>
-          )}
-        </Box>
-      </Box>,
-      // The last unfinished task here, from another lead duck: one line under the duck.
-      named === null && core.resumable !== undefined && !core.resumeDismissed && (
-        <Box key="resume" flexDirection="row" columnGap={2} marginTop={1}>
+      </Box>
+    )
+    // The last unfinished task here, from another lead duck: one line under the duck.
+    const resumeRow =
+      named === null && core.resumable !== undefined && !core.resumeDismissed ? (
+        <Box key="resume" flexDirection="row" columnGap={2}>
           <Box key="resume-t" flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">
             <Box key="resume-l" flexShrink={0}>
               <Text dimColor>{'Last task  '}</Text>
@@ -912,231 +1049,168 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
             label="New task"
             onPress={() => {
               core.dismissResume()
-              $.ui.invalidate('ui.render')
+              io.invalidate()
             }}
           />
         </Box>
-      ),
-    ])
+      ) : undefined
+    const leadBox = boxed('lead-box', { title: [A('lead', { color: LEAD_TINT })], facts: pieceAtoms(leadModel) }, [leadBlock, resumeRow])
 
-    // 2. Context and usage (every tab has it): this tab adds its notes.
-    const usageCard = usageCardOf(usageNotes)
+    // ---- the plan: its bar, then the steps
+    const toneOf = (p: { state: PlanStep['state']; who: string }) => (p.state === 'done' ? DONE_RAIL : p.state === 'doing' ? (isYours(p) ? 'warning' : PLAN_TINT) : 'dim')
+    // The bar: one line segment per step, two spaces between: done a heavy line in the success colour, under way a heavy line in
+    // the plan tint with one bright cell sweeping along it (a cell per frame, its neighbours softly lit; still when calm),
+    // to do a thin dim line. The count (done steps, the same as the fill) and the time since the herd got going sit on the
+    // box's edge.
+    const planN = shownSteps.length
+    const planTime = busySince === undefined ? '' : planClock(at - busySince)
+    const GAP = 2
+    const minMeter = (g: number) => planN * (g + 1) - g
+    const planMeter = (w: number): Atom[] => {
+      const frame = isCalm ? 0 : Math.floor(at / 140)
+      const doingAt = shownSteps.findIndex(p => p.state === 'doing')
+      const gap = w >= minMeter(GAP) ? GAP : 1 // a plan too long for two-space gaps keeps one
+      const room = w - gap * (planN - 1)
+      const out: Atom[] = []
+      shownSteps.forEach((p, i) => {
+        const cells = Math.floor(((i + 1) * room) / planN) - Math.floor((i * room) / planN)
+        if (i > 0) out.push(A(' '.repeat(gap)))
+        if (cells <= 0) return
+        if (p.state === 'done') out.push(A('━'.repeat(cells), { color: 'success' }))
+        else if (p.state === 'doing' && i === doingAt) {
+          const yours = isYours(p)
+          const head = isCalm ? -1 : (frame % (cells + 3)) - 1
+          for (let k = 0; k < cells; k++) {
+            const d = Math.abs(k - head)
+            out.push(A('━', yours ? (d === 0 ? { color: 'warning', bold: true } : { color: 'warning' }) : { color: d === 0 ? mixHex(PLAN_TINT, '#ffffff', 0.85) : d === 1 ? mixHex(PLAN_TINT, '#ffffff', 0.4) : PLAN_TINT }))
+          }
+        } else if (p.state === 'doing') out.push(A('━'.repeat(cells), { color: isYours(p) ? 'warning' : PLAN_TINT }))
+        else out.push(A('─'.repeat(cells), p.isNew ? { color: PLAN_TINT } : { dim: true }))
+      })
 
-    // 3. The plan: its count on the right, a bar of the steps done, then each step: ✓ done, ◆ under way (bold),
-    // ◇ to do; only a step that's the person's or another session's says whose it is. The done steps fold into one
-    // line (a press shows them), so what's left stands out. The PR offer once it's done.
-    // The heading row: "plan", the bar filling the middle, the count.
-    const countText = ` ${doneSteps} of ${steps.length}`
-    const barCols = Math.max(0, inner - 'plan '.length - countText.length - 1)
-    const barDone = steps.length === 0 ? 0 : Math.round((doneSteps / steps.length) * barCols)
-    const planCard =
-      steps.length > 0 &&
-      card('plan', PLAN_TINT, [
-        <Box key="plan-head" flexDirection="row" overflow="hidden">
-          <Text key="plan-word" bold color={PLAN_TINT}>{'plan '}</Text>
-          {barDone > 0 && <Text key="plan-fill" color={PLAN_TINT}>{'━'.repeat(barDone)}</Text>}
-          {barDone < barCols && <Text key="plan-rest" dimColor>{'━'.repeat(barCols - barDone)}</Text>}
-          <Text key="plan-n" color={PLAN_TINT}>{` ${doneSteps}`}</Text>
-          <Text key="plan-of" dimColor>{` of ${steps.length}`}</Text>
-        </Box>,
-        doneSteps > 1 && (
-          <Box key="plan-done" flexDirection="row">
-            <Button key="plan-done-toggle" plain dimColor label={`${showDone ? '▾' : '▸'} ${doneSteps} done`} onPress={() => void update($, planDoneOpen, isOpen => !isOpen)} />
-          </Box>
-        ),
-        ...steps.map((p, i) => {
-          if (doneSteps > 1 && !showDone && p.state === 'done') return null
-          const isYours = p.who.trim().toLowerCase() === 'you'
-          const who = p.who.startsWith('handoff:') ? `handoff to ${p.who.slice(8).trim()}` : isYours && p.state !== 'done' ? 'yours' : ''
-          const row = (
-            <Box key={`plan-${i}`} flexDirection="row">
-              <Box key={`plan-m-${i}`} flexShrink={0} width={3}>
-                {p.state === 'done' ? <Text color="success">✓</Text> : p.state === 'doing' ? <Text color={PLAN_TINT}>◆</Text> : <Text dimColor>◇</Text>}
-              </Box>
-              <Box key={`plan-t-${i}`} flexGrow={1} flexShrink={1}>
-                {p.state === 'doing' ? <Text bold>{p.text}</Text> : <Text dimColor>{p.text}</Text>}
-              </Box>
-              {who !== '' && (
-                <Box key={`plan-w-${i}`} flexShrink={0} marginLeft={1}>
-                  {isYours ? <Text color="warning">{who}</Text> : <Text dimColor>{who}</Text>}
-                </Box>
-              )}
-            </Box>
-          )
-          // Its note, dim under its text, only when it fits on one line.
-          if (p.note === undefined || p.note.length > inner - 3) return row
+      return out
+    }
+    const ticked = planN > 0 && doneShown === planN
+    const planFacts: Atom[] = planN > 0 ? [A(String(doneShown), { bold: true, color: ticked ? 'success' : PLAN_TINT }), dimAtom(` of ${planN}${planTime !== '' ? ` · ${planTime}` : ''}`)] : []
+    // The bar goes on the box's top edge between the title and the count; a plan too long for even a cell a step there
+    // keeps it as a row inside the box.
+    const planMid = planN > 0 ? { min: minMeter(1), draw: planMeter, fallback: rowOf('plan-bar', [[0, planMeter(IN_W)]]) } : undefined
+    const added = shownSteps.filter(p => p.isNew).length
 
-          return (
-            <Box key={`plan-s-${i}`} flexDirection="column">
-              {row}
-              <Text key={`plan-n-${i}`} dimColor>{`   ${p.note}`}</Text>
-            </Box>
-          )
-        }),
-        openPr !== false && (
-          <Box key="plan-pr" flexDirection="column">
-            {openPr}
-          </Box>
-        ),
-      ])
+    // A helper's duck: what it is doing now and how it is getting on. A helper that finished well keeps its duck through
+    // its few seconds under the step, a moment cheering, then standing.
+    const duckOf = (a: AgentView) => {
+      const isRunning = a.status === 'running'
+      const lastStep = a.steps[a.steps.length - 1]
+      const ended = a.endedAt !== undefined && !isRunning ? { ok: a.status === 'done', ms: at - a.endedAt } : undefined
+      const failed = isRunning ? failedStepOf(a) : undefined
+      const failedMs = failed?.endedAt !== undefined ? at - failed.endedAt : undefined
+      const noteMs = a.told !== undefined ? at - a.told.at : undefined
+      const scene: DuckScene = {
+        at,
+        bird: /haiku/i.test(a.model ?? '') ? 'duckling' : /opus/i.test(a.model ?? '') ? 'drake' : 'duck',
+        action: lastStep !== undefined ? actionOfStep(lastStep.tool, lastStep.text) : actionOfKind(helperKind(`${a.description} ${a.why ?? ''}`)),
+        seed: a.id,
+        color: a.color,
+        ...core.lookOf(a.color, a.letter, a.model),
+        quietMs: quietOf(a, at),
+        ...(noteMs !== undefined ? { noteMs } : {}),
+        ...(ended !== undefined ? { ended } : {}),
+        ...(failedMs !== undefined ? { failedMs } : {}),
+        isAsking: isRunning && a.asking !== undefined,
+        isCalm,
+        isMoving: true,
+        ...(/opus/i.test(a.model ?? '') ? { isOpus: true } : {}),
+        ...(isRunning && core.stuckCheck(a.id)?.isEscalated === true ? { stuck: 'told' as const } : isRunning && core.stuckCheck(a.id)?.askedAt !== undefined ? { stuck: 'asked' as const } : {}),
+      }
 
-    // The tasks lined up after this one, each a press from dropped.
-    const queueCard =
-      lined.length > 0 &&
-      card('queue', 'dim', [
-        cardHead('queue-head', <Text key="queue-word" dimColor>next up</Text>, <Text key="queue-n" dimColor>{`${lined.length}`}</Text>),
-        ...lined.map((q, i) => (
-          <Box key={`queue-${i}`} flexDirection="row" columnGap={2}>
-            <Box key={`queue-t-${i}`} flexGrow={1} flexShrink={1}>
-              <Text wrap="truncate-end">{`${i + 1}. ${q}`}</Text>
-            </Box>
-            <Button key={`queue-drop-${i}`} plain dimColor label="drop" onPress={() => void update($, queue, list => list.filter((_, k) => k !== i))} />
-          </Box>
-        )),
-      ])
-
-    // 4. The helpers: a finished helper is one line, a running one a short card with its duck; pressing a helper's
-    // title opens everything about it underneath.
-    const helperRow = (a: AgentView, place: number, list: AgentView[], width: number) => {
-      const isOn = view?.id === a.id
-      // A gap only between two cards with ducks; a finished helper's line sits right under a card.
-      const after = list[place + 1]
-      const nextHasDuck = after !== undefined && (after.status === 'running' || (after.endedAt !== undefined && at - after.endedAt < REACT_MS))
-      if (isOn && a.status !== 'running' && a.digest === undefined && a.report) void core.digestHelper(a.id)
+      return { scene, failed, failedMs }
+    }
+    // The helper stopped when the person says so a second time (x asks once first): the way the lead duck would, TaskStop,
+    // else the lead duck is asked to.
+    const stopHelper = async (a: AgentView) => {
+      void io.update.stopAsk(() => null)
+      const ran = await io.toolCall({ tool: 'TaskStop', task_id: a.id }).catch(() => undefined)
+      if (ran !== undefined && ran.deny === undefined && ran.isError !== true) {
+        core.toast(`Stopped helper ${helperTag(a)}`)
+        return
+      }
+      core.relay(`Stop helper ${a.letter} now with TaskStop (task_id: "${a.id}"), then tell me briefly what it had done.`, { asPerson: true })
+      core.toast(`The lead duck is stopping helper ${helperTag(a)}`)
+    }
+    // One helper, three rows beside its duck, each said once: its full name, model and time; what it is on (or, once done, its
+    // result); what it changed and whether its tests passed. Opened, its own box under them.
+    const helperBlock = (a: AgentView) => {
       if (a.status === 'running') void core.readHelperTokens(a.id, true)
       else if (a.tokens === undefined) void core.readHelperTokens(a.id)
       const isRunning = a.status === 'running'
       const model = a.model ? modelOf(a.model) : null
       const lastStep = a.steps[a.steps.length - 1]
-      const { scene, failed, failedMs, ...duck } = duckOf(a)
+      const { scene, failed, failedMs } = duckOf(a)
       const { quietMs = 0, isAsking = false } = scene
-      // A helper at work (or reacting) has its duck beside it; opened, its details show underneath,
-      // under its text, nothing shown twice. A finished one has no duck, open or not.
-      const hasDuck = duck.hasDuck
-      const gutter = hasDuck ? helperCols + 1 : 0
-      // Its duck dozed off: one press asks it where it is.
       const isDozing = isRunning && quietMs >= ASLEEP_MS && !isAsking
-      // Every row is one grid: its name, 2 spaces, its title. A running one ends in its plain-word actions
-      // (nudge too while its duck dozes, so the title never wraps); a finished one in a fixed 14-column
-      // block flush right (how long it ran, 6, right-aligned; 2 spaces; its model, 6), with at least 2
-      // spaces before it. A stopped one also says so, with Retry, just before that block.
-      const isStopped = a.status === 'failed'
-      const actionCols = 2 + 'Tell  Watch'.length + (isDozing ? 'Nudge  '.length : 0)
-      const titleCols = isRunning ? width - gutter - actionCols : width - gutter - 16 - (isStopped ? STOPPED_COLS : 0)
-      const title = clipText(a.description, Math.max(16, titleCols))
-      const job = helperKind(`${a.description} ${a.why ?? ''}`)
-      // Its status (time, model, effort, and whether it waits or has gone quiet) and what it's on.
-      const status = [
-        <Text key={`helper-time-${a.id}`} dimColor>{`${shortTime((a.endedAt ?? at) - a.startedAt)}${model ? ' · ' : ''}`}</Text>,
-        model && <Text key={`helper-model-${a.id}`} color={model.color}>{model.name}</Text>,
-        // Its effort after the model, when the panel has room.
-        model && a.effort !== undefined && width - gutter >= 40 && <Text key={`helper-effort-${a.id}`} dimColor>{` ${a.effort}`}</Text>,
-        // Its size so far, while it runs (a costly one shows early), or at the end, opened.
-        isRunning && a.tokens !== undefined && <Text key={`helper-tok-${a.id}`} dimColor>{` · ${tokensText(a.tokens)}`}</Text>,
-        // How far it is, by its steps so far.
-        isRunning && a.steps.length > 0 && <Text key={`helper-steps-${a.id}`} dimColor>{` · step ${a.steps.length}`}</Text>,
-        // Opened: its kind of job, from its title.
-        isOn && <Text key={`helper-kind-${a.id}`} dimColor>{` · ${KIND_LABELS[job]}`}</Text>,
-        // Waiting for the person's OK; or quiet so long its duck dozed off: it may be stuck.
-        isAsking ? (
-          <Text key={`helper-wait-${a.id}`} color="warning">{' · lead duck waiting for you'}</Text>
-        ) : core.stuckCheck(a.id)?.isEscalated === true ? (
-          <Text key={`helper-stuck-${a.id}`} dimColor>{' · stuck, lead duck checking'}</Text>
-        ) : core.stuckCheck(a.id)?.askedAt !== undefined ? (
-          <Text key={`helper-stuck-${a.id}`} dimColor>{' · may be stuck, lead duck asked it'}</Text>
-        ) : (
-          quietMs >= ASLEEP_MS && <Text key={`helper-quiet-${a.id}`} dimColor>{` · quiet for ${shortTime(quietMs)}`}</Text>
+      const isSelected = chosen === a.id
+      const isPicked = pickedId === a.id
+      const key = `helper-${a.id}`
+      const toggle = () => void io.update.selected(cur => (cur === a.id ? null : a.id))
+      const base = textBase
+      const roomText = END - base + 1
+      // What it changed and whether its tests passed: "2 files +48 −3 · tests pass".
+      const files = a.files ?? []
+      const changed: Atom[] = files.length > 0 ? [dimAtom(`${files.length} file${files.length === 1 ? '' : 's'} `), A(`+${files.reduce((n, f) => n + f.added, 0)}`, { color: 'success' }), dimAtom(' '), A(`−${files.reduce((n, f) => n + f.removed, 0)}`, { color: 'error' })] : isRunning ? [] : [dimAtom('no files changed')]
+      const tested: Atom[] = a.testsSeen === 'passed' ? [dimAtom(`${changed.length > 0 ? ' · ' : ''}tests pass`)] : []
+      const doubted: Atom[] = a.claimDoubt !== undefined ? [dimAtom(`${changed.length + tested.length > 0 ? ' · ' : ''}⚠ it ${plainText(a.claimDoubt)}`)] : []
+      const resultText = plainText(a.result ?? a.digest?.summary ?? '').replace(/\s+/g, ' ').trim()
+      const second: [number, Atom | Atom[]][] = isRunning
+        ? [
+            [
+              base,
+              [
+                A('› ', { color: live }),
+                dimAtom(
+                  clipTo(
+                    a.background !== undefined
+                      ? `waiting on its background work, since ${sinceText(at - a.background)}`
+                      : failed !== undefined && failedMs !== undefined && failedMs < FLINCH_MS * 6
+                        ? `that failed: ${plainText(failed.text).replace(/\s+/g, ' ')}`
+                        : a.told !== undefined && at - a.told.at < NOTE_MS * 3
+                          ? `got your note: "${plainText(a.told.text).replace(/\s+/g, ' ')}"`
+                          : plainText(lastStep?.text ?? 'getting started').replace(/\s+/g, ' '),
+                    roomText - 2,
+                  ),
+                ),
+              ],
+            ],
+          ]
+        : [[base, [A('✓ ', { color: 'success' }), A(clipTo(resultText === '' ? 'Finished without a report.' : resultText, roomText - 2))]]]
+      const actions: Atom[] = isRunning && isDozing ? [P(`nudge-${a.id}`, 'nudge', () => void core.nudge(a), { dim: true })] : []
+      const third: [number, Atom | Atom[]][] = [[base, fitAtoms([...changed, ...tested, ...doubted], roomText - (actions.length > 0 ? 8 : 0))], ...(actions.length > 0 ? [right(END, actions)] : [])]
+      const lines = [
+        rowOf(
+          `${key}-l1`,
+          [
+            [base, [P(`name-${a.id}`, a.letter, toggle, { bold: true, color: a.color, ...(isSelected || isPicked ? { underline: true } : {}) }), ...(model ? [dimAtom(' · '), A(model.name, { color: model.color })] : [])]],
+            right(END, dimAtom(shortTime((a.endedAt ?? at) - a.startedAt))),
+          ],
+          base,
         ),
+        rowOf(`${key}-l2`, second, base),
+        rowOf(`${key}-l3`, third, base),
       ]
-      const doing = !isRunning ? (
-        <Text dimColor>{a.status === 'done' ? 'finished' : 'stopped'}</Text>
-      ) : a.background !== undefined ? (
-        <Text dimColor wrap="truncate-end">{`waiting on its background work, since ${sinceText(at - a.background)}`}</Text>
-      ) : isAsking ? (
-        <Text color="warning" wrap="truncate-end">{`lead duck needs your OK: ${plainText(a.asking?.text ?? '').replace(/\s+/g, ' ')}`}</Text>
-      ) : failed !== undefined && failedMs !== undefined && failedMs < FLINCH_MS * 6 ? (
-        <Text color="error" wrap="truncate-end">{`that failed: ${plainText(failed.text).replace(/\s+/g, ' ')}`}</Text>
-      ) : a.told !== undefined && at - a.told.at < NOTE_MS * 3 ? (
-        <Text color="warning" wrap="truncate-end">{`got your note: "${plainText(a.told.text).replace(/\s+/g, ' ')}"`}</Text>
-      ) : (
-        <Text dimColor wrap="truncate-end">{plainText(lastStep?.text ?? 'getting started').replace(/\s+/g, ' ')}</Text>
-      )
-
-      return (
-        <Box
-          key={`helper-${a.id}`}
-          flexDirection="column"
-          {...(hasDuck && nextHasDuck ? { marginBottom: 1 } : {})}
-        >
-          <Box key={`helper-line-${a.id}`} flexDirection="row">
-          {gutter > 0 && (
-            <Box key={`helper-duck-${a.id}`} flexDirection="column" flexShrink={0} width={gutter}>
-              {duckOn(`helper-duck-view-${a.id}`, { what: 'helper', scene, isQuiet: scene.quietMs !== undefined && scene.quietMs > 0 } as DuckView)}
-            </Box>
-          )}
-          <Box key={`helper-lines-${a.id}`} flexDirection="column" flexGrow={1} flexShrink={1}>
-          <Box key={`helper-row-${a.id}`} flexDirection="row">
-            <Box key={`helper-d-${a.id}`} flexGrow={1} flexShrink={1}>
-              <Button key={`view-${a.id}`} plain dimColor label={title} onPress={() => void update($, selected, cur => (cur === a.id ? null : a.id))} />
-            </Box>
-            {isRunning ? (
-              <Box key={`helper-a-${a.id}`} flexDirection="row" columnGap={2} flexShrink={0} marginLeft={2}>
-                {isDozing && <Button key={`nudge-${a.id}`} plain dimColor label="nudge" onPress={() => void core.nudge(a)} />}
-                <Button key={`tell-${a.id}`} plain dimColor label="tell" onPress={() => void $.prompt.fill({ text: `/tell ${a.letter} ` })} />
-                <Button key={`watch-${a.id}`} plain dimColor label="watch" onPress={() => void core.watchHelper(a)} />
-              </Box>
-            ) : (
-              <Box key={`helper-s-${a.id}`} flexDirection="row" flexShrink={0}>
-                {/* A stopped one says so, and can go again, the lead duck told what went wrong. */}
-                {isStopped && <Box key={`helper-x-${a.id}`} flexShrink={0}><Text color="error">✗</Text></Box>}
-                {isStopped && <Text color="error"> stopped</Text>}
-                {isStopped && <Text dimColor> · </Text>}
-                {isStopped && <Button key={`retry-${a.id}`} plain label="Retry" onPress={() => core.retryHelper(a)} />}
-                <Box key={`helper-t-${a.id}`} flexShrink={0} width={6} justifyContent="flex-end">
-                  <Text dimColor>{shortTime((a.endedAt ?? at) - a.startedAt)}</Text>
-                </Box>
-                <Box key={`helper-m-${a.id}`} flexShrink={0} width={6} marginLeft={2}>
-                  {model ? <Text color={model.color}>{model.name}</Text> : <Text dimColor>?</Text>}
-                </Box>
-              </Box>
-            )}
-          </Box>
-          {/* Beside the 3-line duck: what it's on on the second line, after a "›", its status on the third,
-              each cut short on its one line, both starting under the name. */}
-          {hasDuck && (
-            <Box key={`helper-now-m-${a.id}`} flexDirection="row" overflow="hidden">
-              {status}
-            </Box>
-          )}
-          {hasDuck && (
-            <Box key={`helper-now-t-${a.id}`} flexDirection="row" overflow="hidden">
-              <Text color={BAND_COLORS.now}>{'› '}</Text>
-              {doing}
-            </Box>
-          )}
-          </Box>
-          </Box>
-
-          {/* Opened: everything about it, indented under its text (a running one's, beside its duck; a
-              finished one's title), with sentence-case dim labels and plain-word buttons. */}
-          {isOn && (
-            <Box key={`detail-${a.id}`} flexDirection="column" paddingLeft={hasDuck ? gutter : 0}>
-              {!hasDuck && (
-                <Box key={`helper-ended-${a.id}`}>
-                  <Text dimColor>
-                    {[
-                      KIND_LABELS[job],
-                      `${a.status === 'done' ? 'finished' : 'stopped'}${a.endedAt !== undefined ? ` ${sinceText(at - a.endedAt)}` : ''}`,
-                      ...(a.effort !== undefined ? [`${a.effort} effort`] : []),
-                      ...(a.tokens !== undefined ? [tokensText(a.tokens)] : []),
-                    ].join(' · ')}
-                  </Text>
-                </Box>
-              )}
+      // Opened by a press on its name or `o`: its own box in its colour, under its text, so it can never run into the next step.
+      const effortAtoms = a.effort !== undefined ? pieceAtoms([{ key: 'e', text: a.effort, ...effortStyle(a.effort) }]) : []
+      const detailFacts: Atom[] = [...(isRunning ? [] : [dimAtom(`${a.status === 'done' ? 'finished' : 'stopped'}${a.endedAt !== undefined ? ` ${sinceText(at - a.endedAt)}` : ''}`)]), ...(a.effort !== undefined ? [...(isRunning ? [] : [dimAtom(' · ')]), ...effortAtoms] : []), ...(a.tokens !== undefined ? [dimAtom(`${a.effort !== undefined || !isRunning ? ' · ' : ''}${tokensText(a.tokens)}`)] : [])]
+      const asked = stopping === `helper:${a.id}`
+      const detail = isSelected ? (
+        <Box key={`detail-${a.id}`} flexDirection="column" marginTop={0}>
+          {boxed(
+            `detail-box-${a.id}`,
+            { title: [A(a.letter.toLowerCase(), { color: a.color, bold: true })], facts: detailFacts, color: a.color },
+            <Box key={`detail-body-${a.id}`} flexDirection="column">
               {model && a.why !== undefined && (
                 <Box key={`why-${a.id}`} flexDirection="row">
                   <Box key={`why-l-${a.id}`} flexShrink={0} flexDirection="row">
-                    <Text dimColor>Why </Text>
+                    <Text dimColor>why </Text>
                     <Text color={model.color}>{model.name}</Text>
                     <Text dimColor>{': '}</Text>
                   </Box>
@@ -1213,30 +1287,31 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                 </Box>
               )}
 
-              {(a.status !== 'running' || a.report) && (
-              <Box key={`more-${a.id}`} flexDirection="row" columnGap={2} flexWrap="wrap">
-                {a.status === 'failed' && <Button key={`retry-card-${a.id}`} plain label="Retry" onPress={() => core.retryHelper(a)} />}
-                {a.status !== 'running' && <Button key={`watch-${a.id}`} plain label="Watch it back" onPress={() => void core.watchHelper(a)} />}
-                {a.status !== 'running' && (
-                  <Button key={`ask-${a.id}`} plain label="Ask about it" onPress={() => void $.prompt.fill({ text: `About helper ${a.letter} (${a.description}): ` })} />
-                )}
-                {a.report && (
-                  <Button
-                    key={`report-btn-${a.id}`}
-                    plain
-                    label={openReport === a.id ? 'Hide the full report' : 'Full report'}
-                    onPress={() => void update($, reportOpen, cur => (cur === a.id ? null : a.id))}
-                  />
-                )}
-                {a.status !== 'running' && a.steps.length > 0 && (
-                  <Button
-                    key={`steps-btn-${a.id}`}
-                    plain
-                    label={openSteps === a.id ? 'Hide the steps' : `Steps (${a.steps.length})`}
-                    onPress={() => void update($, stepsOpen, cur => (cur === a.id ? null : a.id))}
-                  />
-                )}
-              </Box>
+              {a.status !== 'running' && (
+                <Box key={`more-${a.id}`} flexDirection="row" columnGap={2} flexWrap="wrap">
+                  {a.status === 'failed' && <Button key={`retry-card-${a.id}`} plain label="Retry" onPress={() => core.retryHelper(a)} />}
+                  <Button key={`ask-${a.id}`} plain label="Ask about it" onPress={() => void io.fill({ text: `About helper ${helperTag(a)}: ` })} />
+                  {a.report && (
+                    <Button
+                      key={`report-btn-${a.id}`}
+                      plain
+                      label={openReport === a.id ? 'Hide the full report' : 'Full report'}
+                      onPress={() => void io.update.reportOpen(cur => (cur === a.id ? null : a.id))}
+                    />
+                  )}
+                  {a.steps.length > 0 && (
+                    <Button
+                      key={`steps-btn-${a.id}`}
+                      plain
+                      label={openSteps === a.id ? 'Hide the steps' : `Steps (${a.steps.length})`}
+                      onPress={() => void io.update.stepsOpen(cur => (cur === a.id ? null : a.id))}
+                    />
+                  )}
+                </Box>
+              )}
+
+              {a.status === 'running' && a.report && (
+                <Button key={`report-btn-${a.id}`} plain label={openReport === a.id ? 'Hide the full report' : 'Full report'} onPress={() => void io.update.reportOpen(cur => (cur === a.id ? null : a.id))} />
               )}
 
               {a.report && openReport === a.id && (
@@ -1248,12 +1323,12 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
 
               {(a.status === 'running' || openSteps === a.id) && (
                 <Box key={`steps-box-${a.id}`} flexDirection="column">
-                  <Text dimColor>{`Steps · ${a.steps.length}${a.status === 'running' && a.steps.length > 8 ? ' · latest 8' : ''}`}</Text>
+                  {a.status !== 'running' && <Text dimColor>{`Steps · ${a.steps.length}`}</Text>}
                   {a.steps.length === 0 && <Text dimColor>No steps yet.</Text>}
-                  {(a.status === 'running' ? a.steps.slice(-8) : a.steps).map(st => (
-                    <Box key={`step-${a.id}-${st.id}`} flexDirection="row" columnGap={2}>
+                  {(a.status === 'running' ? a.steps.slice(-5) : a.steps).map(st => (
+                    <Box key={`step-${a.id}-${st.id}`} flexDirection="row" columnGap={1}>
                       <Box key={`step-c-${a.id}-${st.id}`} flexShrink={0}>
-                        <Text dimColor>{clock(st.at - a.startedAt).padStart(5)}</Text>
+                        <Text dimColor>{clock(st.at - a.startedAt).padStart(4)}</Text>
                       </Box>
                       <Box key={`step-m-${a.id}-${st.id}`} flexShrink={0}>
                         {st.state === 'done' ? <Text color="success">✓</Text> : st.state === 'running' ? <Text color="warning">●</Text> : st.state === 'refused' ? <Text dimColor>⊘</Text> : <Text color="error">✗</Text>}
@@ -1261,145 +1336,403 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                       <Box key={`step-t-${a.id}-${st.id}`} flexGrow={1} flexShrink={1}>
                         <Text wrap="truncate-end" dimColor={st.state === 'refused'}>{st.state === 'refused' ? `${st.text} · not allowed` : st.text}</Text>
                       </Box>
-                      <Box key={`step-k-${a.id}-${st.id}`} flexShrink={0}>
-                        <Text dimColor>{st.tool}</Text>
-                      </Box>
                     </Box>
                   ))}
                 </Box>
               )}
-              {a.status === 'running' && (
-                <Box key={`actions-${a.id}`} flexDirection="row" columnGap={2}>
-                  <Button
-                    key={`stop-${a.id}`}
-                    plain
-                    label="Stop helper"
-                    onPress={async () => {
-                      const ran = await $.tool.call({ tool: 'TaskStop', task_id: a.id }).catch(() => undefined)
-                      if (ran !== undefined && ran.deny === undefined && ran.isError !== true) {
-                        core.toast(`Stopped helper ${a.letter}`)
-                        return
-                      }
-                      core.relay(`Stop helper ${a.letter} now with TaskStop (task_id: "${a.id}"), then tell me briefly what it had done.`, { asPerson: true })
-                      core.toast(`The lead duck is stopping helper ${a.letter}`)
-                    }}
-                  />
-                  {/* Tell and Watch are on its row, just above. */}
-                </Box>
-              )}
-            </Box>
+              {/* The keys, not buttons: a running helper can be told, watched or stopped (x asks once first). */}
+              <Box key={`keys-${a.id}`} flexDirection="row" marginTop={1}>
+                {asked ? (
+                  <Box key={`ask-stop-${a.id}`} flexDirection="row">
+                    <Text color="error">{`stop ${a.letter}?`}</Text>
+                    <Text dimColor>{'  x stops it  o keeps it'}</Text>
+                  </Box>
+                ) : (
+                  <Text key={`hint-${a.id}`} dimColor wrap="truncate-end">{isRunning ? 't tell  w watch  x stop  o close' : 'w watch  o close'}</Text>
+                )}
+              </Box>
+            </Box>,
+            IN_W,
           )}
+        </Box>
+      ) : null
+      const duck = noArt ? undefined : duckBlock(`helper-duck-view-${a.id}`, { what: 'helper', scene, isQuiet: scene.quietMs !== undefined && scene.quietMs > 0 } as DuckView)
+
+      return (
+        <Box key={key} flexDirection="column">
+          <Box key={`${key}-top`} flexDirection="row">
+            <Box key={`${key}-pad`} flexShrink={0} width={noArt ? TITLE : HIND} />
+            {duck !== undefined ? (
+              <Box key={`${key}-duck`} flexDirection="column" flexShrink={0} width={helperCols + 1}>
+                {duck.node}
+              </Box>
+            ) : null}
+            <Box key={`${key}-text`} flexDirection="column" flexGrow={1} flexShrink={1}>
+              {lines}
+            </Box>
+          </Box>
+          {detail}
         </Box>
       )
     }
-    const helperList = [
-      ...live.map((a, i) => helperRow(a, i, live, inner)),
-      ...groups.map((g, k) => {
-        // A blank row before it only after the live helpers or the current task's rows; earlier tasks sit on
-        // consecutive rows.
-        const gap = k === 0 ? (live.length > 0 ? { marginTop: 1 } : {}) : groups[k - 1]?.isHere ? { marginTop: 1 } : {}
-        // The current task's: its rows, no heading.
-        if (g.isHere) {
-          return (
-            <Box key={`group-${k}`} flexDirection="column" {...gap}>
-              <Box key={`group-b-${k}`} flexDirection="column">
-                {g.list.map((a, i) => helperRow(a, i, g.list, inner))}
-              </Box>
-            </Box>
-          )
-        }
-        const failed = g.list.filter(a => a.status === 'failed').length
-        const latestEnd = Math.max(...g.list.map(a => a.endedAt ?? a.startedAt))
-        // An earlier task's: its fold arrow first, its title bold; on the right, dim, the one "ago". Folded, it
-        // also counts its helpers and any stopped, as its rows aren't showing.
-        const stoppedText = !g.isOpen && failed > 0 ? `${failed} stopped` : ''
-        const restText = `${g.isOpen ? '' : `${g.list.length} helper${g.list.length === 1 ? '' : 's'} · `}${sinceText(at - latestEnd)}`
-        const rightCols = (stoppedText === '' ? 0 : stoppedText.length + 3) + restText.length
+    const helperStack = (key: string, list: AgentView[], tone: string) =>
+      list.flatMap((a, i) => [...(i > 0 ? [blankRow(`${key}-gap-${i}`)] : []), helperBlock(a)])
 
-        return (
-          <Box key={`group-${k}`} flexDirection="column" {...gap}>
-            <Box key={`group-h-${k}`} flexDirection="row">
-              <Box key={`group-t-${k}`} flexGrow={1} flexShrink={1}>
-                <Button
-                  key={`group-toggle-${k}`}
-                  plain
-                  onPress={() => void update($, groupsFlipped, list => (list.includes(g.name) ? list.filter(x => x !== g.name) : [...list, g.name]))}
-                >
-                  <Text bold>{g.isOpen ? '▾ ' : '▸ '}</Text>
-                  <Text bold>{clipText(g.name, Math.max(16, inner - 2 - 2 - rightCols))}</Text>
-                </Button>
-              </Box>
-              <Box key={`group-r-${k}`} flexDirection="row" flexShrink={0} marginLeft={2}>
-                {stoppedText !== '' && <Text color="error">{stoppedText}</Text>}
-                {stoppedText !== '' && <Text dimColor> · </Text>}
-                <Text dimColor>{restText}</Text>
-              </Box>
-            </Box>
-            {g.isOpen && (
-              <Box key={`group-b-${k}`} flexDirection="column">
-                {g.list.map((a, i) => helperRow(a, i, g.list, inner))}
-              </Box>
-            )}
-          </Box>
-        )
-      }),
-    ]
-    // Its heading pink once there are helpers: how many run and how many started today on the right.
-    const hasHelpers = helpers.length > 0
-    const helpersCard = card('helpers', hasHelpers ? HELPERS_TINT : 'dim', [
-      // J and k move down and up the helpers, the one moved to opening (keys a mod can take are letters and
-      // digits only, not the arrows).
-      <Box key="helper-keys" display="none">
-        <Button key="helper-next" label="Next helper" hotkey="j" onPress={() => void update($, selected, cur => shown[Math.min(shown.length - 1, shown.findIndex(a => a.id === cur) + 1)]?.id ?? cur)} />
-        <Button
-          key="helper-prev"
-          label="Previous helper"
-          hotkey="k"
-          onPress={() => void update($, selected, cur => (shown.findIndex(a => a.id === cur) <= 0 ? (shown[0]?.id ?? cur) : (shown[shown.findIndex(a => a.id === cur) - 1]?.id ?? cur)))}
-        />
-      </Box>,
-      cardHead(
-        'helpers-h',
-        hasHelpers ? <Text key="helpers-word" bold color={HELPERS_TINT}>helpers</Text> : <Text key="helpers-word" dimColor>helpers</Text>,
-        [running > 0 && <Text key="helpers-running" color={HELPERS_TINT}>{`${running}`}</Text>, <Text key="helpers-today" dimColor>{`${running > 0 ? ' running · ' : ''}${helpersToday} today`}</Text>],
-      ),
-      // Two helpers on one file: said here, the lead duck sorting it out.
-      ...core.clashes.map((c, i) => <Text key={`clash-${i}`} dimColor>{`${c} · the lead duck sorts it out`}</Text>),
-      core.clashes.length > 0 && blank('clash-gap'),
-      helpers.length === 0 && (
-        // A duck asleep beside it, rather than a bare line.
-        <Box key="helpers-empty" flexDirection="row" columnGap={1}>
-          <Box key="helpers-empty-duck" flexShrink={0} width={helperCols}>
-            {duckOn('helpers-empty-view', { what: 'helper', scene: { at, bird: 'duck', action: 'type', color: HELPER_COLORS[0], breed: 0, ...(core.activeTheme !== undefined ? { theme: helperArt(core.activeTheme, 0) } : {}), quietMs: ASLEEP_MS, isMoving: true }, isQuiet: true } as DuckView)}
-          </Box>
-          <Box key="helpers-empty-text" flexDirection="column" flexShrink={1}>
-            <Text dimColor>None yet. The lead duck starts them when there's work to hand out.</Text>
-          </Box>
+    // What helpers did on a step that is done: who finished it.
+    const byOf = (text: string) => {
+      const list = helpers.filter(a => a.status === 'done' && core.stepOf(a.id) === text)
+
+      return [...list].sort((x, y) => (y.endedAt ?? 0) - (x.endedAt ?? 0))[0]
+    }
+    // A done step is one row: its mark, its text cut with "…" (never wrapped), the helper's name in its colour flush right.
+    const doneRow = (key: string, p: PlanStep): RenderChildren => {
+      const last = byOf(p.text)
+      const who = last !== undefined ? A(last.letter, { color: last.color }) : undefined
+
+      return rowOf(key, [[MARK, A('✓', { color: 'success' })], [TITLE, A(clipTo(plainText(p.text).replace(/\s+/g, ' '), IN_W - TITLE - (who !== undefined ? who.w + 1 : 0)), { dim: true })], ...(who !== undefined ? [right(END, who)] : [])])
+    }
+    // A step: ✓ done as one row each, together; ◆ under way with its helpers; ◇ to do (those packed together). The person's
+    // own steps are amber, and only theirs.
+    const stepGroups = (list: typeof shownSteps, keyOf: (i: number) => string, byIndex: Map<number, AgentView[]>, dimmed: boolean): RenderChildren[][] => {
+      const groups: RenderChildren[][] = []
+      const done = list.map((p, i) => ({ p, i })).filter(x => x.p.state === 'done')
+      if (done.length > 0) groups.push(done.map(x => doneRow(`${keyOf(x.i)}-done`, x.p)))
+      let todo: RenderChildren[] | null = null
+      list.forEach((p, i) => {
+        if (p.state === 'done') return
+        const key = keyOf(i)
+        const mine = isYours(p)
+        const tone = dimmed ? 'dim' : toneOf(p)
+        const who = p.who.startsWith('handoff:') ? `handoff to ${p.who.slice(8).trim()}` : ''
+        const side: Atom | undefined = p.state === 'todo' && p.isNew ? dimAtom('new') : mine ? A('yours', { color: 'warning' }) : who !== '' ? dimAtom(who) : undefined
+        const roomOf = IN_W - TITLE - (side !== undefined ? side.w + 1 : 0)
+        if (p.state === 'todo') {
+          const rowsOf = stepRows(key, p.isNew ? A('+', { color: PLAN_TINT }) : A('◇', mine ? { color: 'warning' } : { dim: true }), p.text, mine || p.isNew ? {} : { dim: true }, roomOf, side !== undefined ? [right(END, side)] : [])
+          if (todo === null) groups.push((todo = []))
+          todo.push(...rowsOf)
+
+          return
+        }
+        todo = null
+        const rows: RenderChildren[] = stepRows(key, A('◆', tone === 'dim' ? { dim: true } : { color: tone }), p.text, dimmed ? { dim: true } : { bold: true }, roomOf, side !== undefined ? [right(END, side)] : [])
+        if (p.note !== undefined) rows.push(rowOf(`${key}-note`, [[TITLE, dimAtom(clipTo(plainText(p.note), IN_W - TITLE))]]))
+        rows.push(...helperStack(key, byIndex.get(i) ?? [], tone))
+        groups.push(rows)
+      })
+
+      return groups
+    }
+    const withGaps = (key: string, groups: RenderChildren[][]) => groups.flatMap((g, i) => [...(i > 0 ? [blankRow(`${key}-gap-${i}`)] : []), ...g])
+
+    // The plan folded away: "earlier: <task> · N of M done", below the new plan, with what is left of it (a helper
+    // still running, a step for the person) shown as the plan shows it, dimmed.
+    const leftover = earlierSteps.map((p, i) => ({ p: { ...p, state: (placedEarlier.get(i)?.length ?? 0) > 0 ? ('doing' as const) : p.state, isNew: false }, i })).filter(x => x.p.state !== 'done' && ((placedEarlier.get(x.i)?.length ?? 0) > 0 || isYours(x.p)))
+    const earlierBlock: RenderChildren[] =
+      earlier === undefined
+        ? []
+        : (() => {
+            const total = earlierSteps.length
+            const was = earlierSteps.filter(p => p.state === 'done').length
+            const stillRunning = leftover.reduce((n, x) => n + (placedEarlier.get(x.i)?.length ?? 0), 0)
+            const head = `${leftover.length > 0 ? '▾' : '▸'} earlier: ${clipText(plainText(earlier.task), 40)} · ${was} of ${total} done${stillRunning > 0 ? ` · ${stillRunning} still running` : ''}`
+            const ago = sinceText(at - earlier.at)
+
+            return [
+              rowOf('earlier', [[0, dimAtom(clipTo(head, IN_W - cells(ago) - 1))], right(END, dimAtom(ago))]),
+              ...(leftover.length > 0
+                ? withGaps(
+                    'earlier-left',
+                    stepGroups(
+                      leftover.map(x => x.p),
+                      i => `earlier-step-${leftover[i]?.i ?? i}`,
+                      new Map(leftover.map((x, i) => [i, placedEarlier.get(x.i) ?? []])),
+                      true,
+                    ),
+                  )
+                : []),
+            ]
+          })()
+
+    // The PR offer once the plan is done on a branch: the p key, inside the plan box, no button of its own to find.
+    const canPr = planDone && branch !== undefined && !/^(main|master|develop|trunk)$/.test(branch)
+    const openPrNow = () =>
+      void io.submit({
+        text: `Open a PR for the branch ${branch}. Have a helper run the project's checks, then write the PR's title and description from this task's plan and the helpers' reports: what it does and why, plainly, and how it was tested. Show me the title and description, and wait for me to say push before you push or open anything.`,
+        asUser: true,
+      })
+    const openPr = canPr ? (
+      <Box key="open-pr" flexDirection="column">
+        <Button key="open-pr-btn" plain label="open a PR" onPress={openPrNow}>
+          <Text color={PLAN_TINT} bold>p</Text>
+          <Text>{' open a PR'}</Text>
+          <Text dimColor>{' · runs the checks and'}</Text>
+        </Button>
+        <Text key="open-pr-t" dimColor wrap="truncate-end">{'  writes it up; nothing is pushed yet'}</Text>
+      </Box>
+    ) : undefined
+    const queueRows =
+      lined.length > 0
+        ? [
+            blankRow('queue-gap'),
+            rowOf('queue-head', [[0, dimAtom('next up')], [8, dimAtom(String(lined.length))]]),
+            ...lined.map((q, i) =>
+              rowOf(`queue-${i}`, [
+                [TITLE, dimAtom(clipTo(`${i + 1}. ${q}`, IN_W - TITLE - 6))],
+                right(END, P(`queue-drop-${i}`, 'drop', () => void io.update.queue(list => list.filter((_, k) => k !== i)), { dim: true })),
+              ]),
+            ),
+          ]
+        : []
+
+    // ---- the keys, on hidden buttons, as the tabs' number keys are
+    // t tells a helper at work: the one acted on, else the first.
+    const tellTarget = target?.status === 'running' ? target : order.find(a => a.status === 'running')
+    const tellNow = () => tellTarget !== undefined && void io.fill({ text: `/duckherd helper ${tellTarget.letter} ` })
+    const watchNow = () => target !== undefined && void core.watchHelper(target).then(r => (r === 'report' ? Promise.all([io.update.selected(() => target.id), io.update.reportOpen(() => target.id)]) : undefined))
+    const retryNow = () => retryFirst !== undefined && core.retryHelper(retryFirst)
+    const move = (to: string | undefined) => {
+      void io.update.stopAsk(() => null)
+      if (to !== undefined) void io.update.picked(() => to)
+    }
+    const nextHelper = () => move(order[Math.min(order.length - 1, order.findIndex(a => a.id === (pickedId ?? chosen)) + 1)]?.id)
+    const prevHelper = () => move(order.findIndex(a => a.id === (pickedId ?? chosen)) <= 0 ? order[0]?.id : order[order.findIndex(a => a.id === (pickedId ?? chosen)) - 1]?.id)
+    // o opens (and closes) the helper acted on, in its own box under its step.
+    const openNow = () => {
+      void io.update.stopAsk(() => null)
+      if (target !== undefined) void io.update.selected(cur => (cur === target.id ? null : target.id))
+    }
+    // x stops the running helper acted on, after one yes: the first x opens it and asks, the second stops it.
+    const stopTarget = target?.status === 'running' ? target : undefined
+    const stopNow = () => {
+      if (stopTarget === undefined) return
+      if (stopping === `helper:${stopTarget.id}`) void stopHelper(stopTarget)
+      else {
+        void io.update.selected(() => stopTarget.id)
+        void io.update.stopAsk(() => `helper:${stopTarget.id}`)
+      }
+    }
+    // m opens the models helpers run on (a click picks one); pressed again it moves to the next, the lead duck's pick (auto) last,
+    // which folds them away.
+    const nextModel = async () => {
+      if (!showModels) return void (await io.update.modelsOpen(() => true))
+      const next = HELPER_CHOICES[(HELPER_CHOICES.indexOf(pick) + 1) % HELPER_CHOICES.length] ?? 'auto'
+      await core.setHelperModel(next)
+      await io.update.modelsOpen(() => next !== 'auto')
+    }
+    const hidden = (
+      <Box key="agent-keys" display="none">
+        <Button key="helper-next" label="Next helper" hotkey="j" onPress={keyed(nextHelper)} />
+        <Button key="helper-prev" label="Previous helper" hotkey="k" onPress={keyed(prevHelper)} />
+        <Button key="helper-open" label="Open helper" hotkey="o" onPress={keyed(openNow)} />
+        <Button key="helper-tell" label="Tell helper" hotkey="t" onPress={keyed(tellNow)} />
+        <Button key="helper-watch" label="Watch helper" hotkey="w" onPress={keyed(watchNow)} />
+        <Button key="helper-stop" label="Stop helper" hotkey="x" onPress={keyed(stopNow)} />
+        <Button key="helper-model" label="Helper model" hotkey="m" onPress={keyed(() => void nextModel())} />
+        {retryFirst !== undefined && <Button key="helper-retry" label="Retry helper" hotkey="r" onPress={keyed(retryNow)} />}
+        {canPr && <Button key="open-pr-key" label="Open PR" hotkey="p" onPress={keyed(openPrNow)} />}
+        <Button key="keep-warm-key" label="Keep warm" hotkey="e" onPress={keyed(core.toggleKeepWarm)} />
+      </Box>
+    )
+    agentHints = `j k pick   o open   t tell   w watch${stopTarget !== undefined ? '   x stop' : ''}${canPr ? '   p pr' : ''}${retryFirst !== undefined ? '   r retry' : ''}   m model`
+    // The keep-warm switch ends the keys line: grey while off (the default), a green ● while pinging is on.
+    const warm = core.keepWarm()
+    awakeHint = (
+      <Button key="keep-warm" plain label="e warm" onPress={core.toggleKeepWarm}>
+        <Text key="keep-warm-t" {...(warm === 'off' ? { dimColor: true } : {})}>{'e warm'}</Text>
+        {warm !== 'off' && <Text key="keep-warm-dot" color="success">{' ●'}</Text>}
+      </Button>
+    )
+
+    // ---- the compact offer and what follows it, each a block of rows held together by a ▎ edge in its tone: the ctx
+    // meter's while offered (amber filling, red nearly full), violet while compacting, green once compacted or handed off.
+    // A fill bar draws the window: the head compacting keeps (green, or the given tint), the rest of what's used in
+    // the tone (what it frees), free space dim.
+    const ctxTokens = facts.usage?.context.tokens ?? core.contextTokens
+    const ctxWindow = facts.usage?.context.window ?? 0
+    // The estimate: the share this session's last compaction kept, else a rough guess; always marked "~".
+    const keepShare = core.compactRatio ?? COMPACT_GUESS
+    const keepTokens = Math.round(ctxTokens * keepShare)
+    const fillBar = (key: string, used: number, keep: number, tone: string, keepTint = 'success') => {
+      if (ctxWindow <= 0) return []
+      const usedCells = Math.min(FILL_CELLS, Math.round((used / ctxWindow) * FILL_CELLS))
+      const keepCells = Math.min(FILL_CELLS, Math.max(1, Math.round((keep / ctxWindow) * FILL_CELLS)))
+
+      return [
+        <Text key={`${key}-keep`} color={keepTint}>{'━'.repeat(keepCells)}</Text>,
+        <Text key={`${key}-free`} color={tone}>{'━'.repeat(Math.max(0, usedCells - keepCells))}</Text>,
+        <Text key={`${key}-room`} dimColor>{'─'.repeat(FILL_CELLS - Math.max(usedCells, keepCells))}</Text>,
+      ]
+    }
+    // One row of a block: the edge, its text cut short when narrow, its actions flush right.
+    const blockRow = (key: string, tone: string, left: RenderChildren[], right: RenderChildren[] = []) => (
+      <Box key={key} flexDirection="row" columnGap={3}>
+        <Box key={`${key}-t`} flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">
+          <Text key={`${key}-edge`} color={tone}>▎ </Text>
+          {left}
         </Box>
-      ),
-      ...helperList,
-    ])
+        {right}
+      </Box>
+    )
+    // A block's headline, its words padded so the bars line up.
+    const headline = (key: string, text: string, tone: string) => <Text key={key} color={tone} bold>{text.padEnd(20)}</Text>
+    // An action as a key and a word: the main one with a bold violet key and a bold word, the other dim.
+    const action = (key: string, label: string, letter: string, onPress: () => void, isMain: boolean) =>
+      isMain ? (
+        <Button key={key} plain label={label} onPress={onPress}>
+          <Text color={USAGE_TINT} bold>{letter}</Text>
+          <Text bold>{` ${label}`}</Text>
+        </Button>
+      ) : (
+        <Button key={key} plain dimColor label={label} onPress={onPress}>
+          <Text dimColor>{`${letter} ${label}`}</Text>
+        </Button>
+      )
+    const close = (key: string, onPress: () => void) => (
+      <Button
+        key={key}
+        plain
+        dimColor
+        label="×"
+        onPress={() => {
+          onPress()
+          io.invalidate()
+        }}
+      />
+    )
+    // The keys on hidden buttons, as the tabs' number keys are: there only while their block shows.
+    const hiddenKeys = (key: string, keys: { label: string; hotkey: string; onPress: () => void }[]) => (
+      <Box key={key} display="none">
+        {keys.map(k => (
+          <Button key={`${key}-${k.hotkey}`} label={k.label} hotkey={k.hotkey} onPress={keyed(k.onPress)} />
+        ))}
+      </Box>
+    )
+    const compactNow = () => void core.compactLead(title ?? '')
+    const handOff = () => void core.writeHandoff()
+    const hasHandoffNote = core.handoffNote !== undefined && !core.handoffNoteHidden
+    // Offered once the plan is done and the lead duck rests, as the ctx meter turns high (75% used); not while the
+    // handoff note stands in for it.
+    const isOffered = planDone && core.leadSince === undefined && ctxMeter !== undefined && meterTone(ctxMeter.pct) !== 'low' && ctxTokens > 0 && core.compactHiddenFor !== (title ?? '') && !hasHandoffNote
+    const offerTone = meterTone(ctxMeter?.pct ?? 0) === 'near' ? 'error' : 'warning'
+    // Why now, in a few words: nearly full, the cache gone cold (the next turn pays for it all), else the cost of
+    // each turn and what compacting saves.
+    const saving = Math.round(1 / keepShare)
+    const reason =
+      meterTone(ctxMeter?.pct ?? 0) === 'near'
+        ? [<Text key="why-left" color="error" bold>{`${Math.max(0, 100 - (ctxMeter?.pct ?? 0))}% left`}</Text>, <Text key="why-t" dimColor>{' · compact before it fills mid-task'}</Text>]
+        : facts.cacheLeft !== undefined && facts.cacheLeft <= 0
+          ? [<Text key="why-cold" color={BAND_COLORS.cold} bold>cache cold</Text>, <Text key="why-t" dimColor>{` · next turn pays full price for ${kTokens(ctxTokens)}`}</Text>]
+          : [<Text key="why-t" dimColor>{`every turn re-reads all ${kTokens(ctxTokens)}`}</Text>, ...(saving >= 2 ? [<Text key="why-sep" dimColor>{' · '}</Text>, <Text key="why-gain">{`~${saving}× less after`}</Text>] : [])]
+    const compactBlock = core.isCompacting
+      ? [
+          blockRow('compact-busy', USAGE_TINT, [
+            headline('compact-busy-h', '◐ compacting', USAGE_TINT),
+            ...fillBar('compact-busy-bar', ctxTokens, keepTokens, USAGE_TINT, USAGE_TINT),
+            <Text key="compact-busy-gap">{'  '}</Text>,
+            <Text key="compact-busy-from" color={USAGE_TINT} bold>{kTokens(ctxTokens)}</Text>,
+            <Text key="compact-busy-to" dimColor>{' → …'}</Text>,
+          ]),
+          blockRow('compact-busy-why', USAGE_TINT, [<Text key="compact-busy-t" dimColor>haiku is writing the summary, with the task and its plan</Text>]),
+        ]
+      : isOffered
+        ? [
+            blockRow('compact-offer', offerTone, [
+              headline('compact-h', meterTone(ctxMeter?.pct ?? 0) === 'near' ? 'context nearly full' : 'context filling', offerTone),
+              ...fillBar('compact-bar', ctxTokens, keepTokens, offerTone),
+              <Text key="compact-gap">{'  '}</Text>,
+              <Text key="compact-from" color={offerTone} bold>{kTokens(ctxTokens)}</Text>,
+              <Text key="compact-arrow" dimColor>{' → '}</Text>,
+              <Text key="compact-to" color="success" bold>{`~${kTokens(keepTokens)}`}</Text>,
+            ]),
+            blockRow('compact-why', offerTone, reason, [
+              action('compact-go', 'compact', 'c', compactNow, true),
+              action('handoff-go', core.isHandingOff ? 'writing…' : 'hand off', 'h', handOff, false),
+              close('compact-hide', () => core.hideCompactOffer(title ?? '')),
+            ]),
+            hiddenKeys('compact-keys', [
+              { label: 'Compact', hotkey: 'c', onPress: compactNow },
+              { label: 'Hand off', hotkey: 'h', onPress: handOff },
+            ]),
+          ]
+        : planDone && core.leadSince === undefined && core.compacted !== undefined && core.compacted.task === (title ?? '')
+          ? [
+              blockRow(
+                'compacted',
+                'success',
+                [
+                  headline('compacted-h', '✓ compacted', 'success'),
+                  ...(core.compacted.to !== undefined ? fillBar('compacted-bar', core.compacted.to, core.compacted.to, 'success') : []),
+                  <Text key="compacted-gap">{'  '}</Text>,
+                  <Text key="compacted-from" dimColor>{kTokens(core.compacted.from)}</Text>,
+                  ...(core.compacted.to !== undefined
+                    ? [
+                        <Text key="compacted-arrow" dimColor>{' → '}</Text>,
+                        <Text key="compacted-to" color="success" bold>{kTokens(core.compacted.to)}</Text>,
+                        <Text key="compacted-freed" dimColor>{` · ${kTokens(Math.max(0, core.compacted.from - core.compacted.to))} freed`}</Text>,
+                      ]
+                    : []),
+                ],
+                [close('compacted-hide', () => core.hideCompacted())],
+              ),
+            ]
+          : []
+    // The handoff file once written: what a fresh chat does with it, fresh chat the one action (f).
+    const freshChat = () => void core.startFresh(core.handoffNote?.name ?? 'HANDOFF.md')
+    const handoffBlock =
+      hasHandoffNote && core.handoffNote !== undefined
+        ? [
+            blockRow('handoff-done', 'success', [headline('handoff-done-h', '✓ handoff written', 'success'), <Text key="handoff-done-name">{core.handoffNote.name}</Text>]),
+            blockRow('handoff-done-why', 'success', [<Text key="handoff-done-t" dimColor>a fresh chat clears this one, reads it and carries on</Text>], [action('handoff-fresh', 'fresh chat', 'f', freshChat, true), close('handoff-hide', () => core.hideHandoffNote())]),
+            hiddenKeys('handoff-keys', [{ label: 'Fresh chat', hotkey: 'f', onPress: freshChat }]),
+          ]
+        : []
+    // What goes under the meters, one row each: the usage warnings, the throttle, then the compact offer and the
+    // handoff note.
+    footerNotes = [
+      core.throttleLine(at) !== undefined && <Text key="throttle" dimColor wrap="truncate-end">{core.throttleLine(at)}</Text>,
+      ...compactBlock,
+      ...handoffBlock,
+    ].filter(x => x !== false && x !== undefined && x !== null)
+
+    // ---- the page
+    const hasPlan = shownSteps.length > 0 || loose.length > 0 || lined.length > 0 || earlierBlock.length > 0
+    const planRows: RenderChildren[] = [
+      ...(added > 0 ? [rowOf('plan-added', [[TITLE, dimAtom(`+${added} step${added === 1 ? '' : 's'} added`)]])] : []),
+      ...withGaps('plan', stepGroups(shownSteps, i => `plan-${i}`, placed, false)),
+      ...(loose.length > 0 ? [...(shownSteps.length > 0 ? [blankRow('loose-gap')] : []), ...helperStack('loose', loose, PLAN_TINT)] : []),
+      ...(openPr !== undefined ? [blankRow('open-pr-gap'), openPr] : []),
+      ...queueRows,
+      ...(earlierBlock.length > 0 ? [blankRow('earlier-gap'), ...earlierBlock] : []),
+    ]
+    const planBox = boxed('plan-box', { title: [A('plan', { bold: true, color: PLAN_TINT }), ...(ticked ? [A(' '), A('✓', { color: 'success' })] : [])], facts: planFacts, ...(planMid !== undefined ? { mid: planMid } : {}) }, planRows)
 
     return (
       <Box key="agents" flexDirection="column" rowGap={0}>
-        {[usageCard, topCard, planCard, queueCard, helpersCard].filter(Boolean)}
+        {leadBox}
+        {hasPlan && planBox}
+        {hidden}
       </Box>
     )
   }
 
   // ---------------------------------------------------------- Sessions
+  // One rounded box a group (its word and total on the edge): what needs you, this project, handoffs, what runs outside; other
+  // projects folded as one line until opened. Rows are not buttons with words on them: j and k pick one, o opens it, x stops it
+  // (after one yes), t tells one that waits for you, u reads again, a keeps the machine awake.
   const sessionsBody = async () => {
-    const list = await read($, peers)
-    const chosen = await read($, selectedHandoff)
+    const list = await io.read.peers()
+    const chosen = await io.read.selectedHandoff()
     // The handoff opened: the one pressed, else the newest still to send. '' is all folded, by a press.
     const open = chosen === '' ? undefined : (drafts.find(h => h.id === chosen) ?? drafts.find(h => h.state === 'draft'))
-    const telling = await read($, tellingSession)
-    const removing = await read($, confirmRemove)
+    const telling = await io.read.tellingSession()
+    const removing = await io.read.confirmRemove()
     const finished = list.filter(p => p.isDone === true && p.ref !== undefined)
-    const mem = await read($, memory)
-    const isOthersOpen = await read($, othersOpen)
-    const asking = await read($, stopAsk)
-    const shownActs = await read($, sessionOpen)
+    const mem = await io.read.memory()
+    const isOthersOpen = await io.read.othersOpen()
+    const asking = await io.read.stopAsk()
+    const pickedRow = await io.read.sessionOpen()
+    const awake = await core.keepAwake()
+    const isBusy = core.leadSince !== undefined || helpers.some(a => a.status === 'running')
     // A terminal session's tab is found through cmux; elsewhere there is nothing to go to.
     const canGoTo = await core.cmuxCommand().then(c => c !== undefined, () => false)
     const root = core.root
@@ -1425,28 +1758,81 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
       ...(m.sessionId !== undefined ? { sessionId: m.sessionId } : {}),
       ...(m.cwd !== undefined ? { cwd: m.cwd } : {}),
     })
-    // A destructive yes, inline on one line: the question, then "Yes, …" in the error colour and Keep it.
-    const confirmRow = (key: string, text: string, yes: string, onYes: () => void, keys: { yes: string; no: string }) => (
-      <Box key={key} flexDirection="row" columnGap={2} paddingLeft={2}>
-        <Box key={`${key}-t`} flexGrow={1} flexShrink={1}>
-          <Text wrap="truncate-end">{text}</Text>
-        </Box>
-        <Button key={keys.yes} plain onPress={onYes}>
+    const idOf = (m: MemSession) => m.ref ?? m.sessionId ?? String(m.pid ?? m.name)
+    const isOwnOf = (m: MemSession) => m.sessionId === core.ownSessionId
+    // What closing a session does: a terminal one quits and its tab closes; a running background one stops (claude attach
+    // brings it back); one that isn't running is removed for good. None for this one.
+    const closingOf = (m: MemSession) => (isOwnOf(m) ? undefined : m.kind === 'terminal' ? (m.pid !== undefined ? 'quit' : undefined) : m.ref === undefined ? undefined : m.pid !== undefined ? 'stop' : 'remove')
+    const canOpenOf = (m: MemSession) => !isOwnOf(m) && (m.kind !== 'terminal' || canGoTo)
+    const leftovers = mem?.leftovers ?? []
+    // The rows drawn, in order (j and k move through them): the sessions of each group shown, then what runs outside.
+    const shownRows: { id: string; m?: MemSession; l?: Leftover }[] = [
+      ...groups.filter(g => g.id !== 'others' || isOthersOpen).flatMap(g => g.rows.map(m => ({ id: idOf(m), m }))),
+      ...leftovers.map(l => ({ id: `left-${l.id}`, l })),
+    ]
+    const current = shownRows.find(r => r.id === pickedRow)
+    const pickRow = (id: string | undefined) => {
+      void io.update.stopAsk(() => null)
+      void io.update.confirmRemove(() => false)
+      if (id !== undefined) void io.update.sessionOpen(() => id)
+    }
+    const at0 = shownRows.findIndex(r => r.id === pickedRow)
+    const nextRow = () => pickRow(shownRows[Math.min(shownRows.length - 1, at0 + 1)]?.id)
+    const prevRow = () => pickRow(shownRows[Math.max(0, at0 - 1)]?.id)
+    // o goes to the session (a background one in a new tab; a terminal one's tab, found through cmux only).
+    const openRow = () => {
+      pickRow(undefined)
+      if (current?.m !== undefined && canOpenOf(current.m)) void core.openSession(asPeer(current.m))
+    }
+    // x stops the row picked: the first x asks, the second does it.
+    const stopRow = () => {
+      if (current === undefined) return
+      const closing = current.m !== undefined ? closingOf(current.m) : 'leftover'
+      if (closing === undefined) return
+      if (asking !== current.id) {
+        void io.update.stopAsk(() => current.id)
+
+        return
+      }
+      if (current.l !== undefined) void core.stopLeftover(current.l)
+      else if (current.m !== undefined) void (closing === 'quit' ? core.closeSession(current.m) : closing === 'stop' ? core.stopSession(current.m) : core.removeSession(current.m))
+    }
+    const tellRow = () => current?.m?.isWaiting === true && 'Input' in ui && void io.update.tellingSession(cur => (cur === current.id ? null : current.id))
+    const refreshAll = () => {
+      core.forgetListing()
+      void core.refreshPeers()
+      void core.refreshMemory()
+    }
+    // d removes the finished background sessions, after one yes.
+    const removeFinishedNow = () => {
+      if (finished.length === 0) return
+      if (removing) void core.removeFinished()
+      else void io.update.confirmRemove(() => true)
+    }
+    // A destructive yes, inline: the question, then the key that does it and the key that keeps it.
+    const confirmRow = (key: string, text: string, yes: string) => (
+      <Box key={key} flexDirection="column" paddingLeft={2}>
+        <Text key={`${key}-t`}>{text}</Text>
+        <Box key={`${key}-k`} flexDirection="row">
           <Text color="error">{yes}</Text>
-        </Button>
-        <Button key={keys.no} plain label="Keep it" onPress={() => void update($, stopAsk, () => null)} />
+          <Text dimColor>{'  ·  any other key keeps it'}</Text>
+        </Box>
       </Box>
     )
-    // One grid for sessions and leftovers: the dot, a 32-column name, the size (7) and when (8), right-aligned,
-    // then the plain-word actions flush right, so Close is always last.
-    const gridRow = (key: string, dot: { color?: string }, name: { text: string; bold?: boolean; dim?: boolean; detail?: string }, size: { text: string; color?: string }, when: { text: string; color?: string }, actions: unknown[]) => (
+    // One grid for sessions and leftovers: the dot, the name (the rest of the row), the size (7) and when (8), right-aligned.
+    // A press picks the row, and opens it when it is picked already.
+    const gridRow = (key: string, dot: { color?: string }, name: { text: string; bold?: boolean; dim?: boolean; detail?: string; tag?: string; isPicked?: boolean; onPress: () => void }, size: { text: string; color?: string }, when: { text: string; color?: string }) => (
       <Box key={`${key}-r`} flexDirection="row">
         <Box key={`${key}-m`} flexShrink={0} width={2}>
           {dot.color !== undefined ? <Text color={dot.color}>●</Text> : <Text dimColor>●</Text>}
         </Box>
-        <Box key={`${key}-t`} flexDirection="row" flexShrink={1} width={32} overflow="hidden">
-          <Text wrap="truncate-end" bold={name.bold === true} dimColor={name.dim === true}>{name.text}</Text>
+        <Box key={`${key}-t`} flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">
+          <Button key={`row-${key}`} plain label={name.text} onPress={name.onPress}>
+            <Text wrap="truncate-end" bold={name.bold === true || name.isPicked === true} dimColor={name.dim === true && name.isPicked !== true} underline={name.isPicked === true}>{name.text}</Text>
+          </Button>
           {name.detail !== undefined && <Text dimColor wrap="truncate-end">{` · ${name.detail}`}</Text>}
+          {name.tag !== undefined && <Text dimColor>{'  '}</Text>}
+          {name.tag !== undefined && <Text dimColor>{name.tag}</Text>}
         </Box>
         <Box key={`${key}-mb`} width={7} flexShrink={0} justifyContent="flex-end">
           {size.color !== undefined ? <Text color={size.color}>{size.text}</Text> : <Text dimColor>{size.text}</Text>}
@@ -1454,28 +1840,19 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
         <Box key={`${key}-u`} width={9} flexShrink={0} justifyContent="flex-end">
           {when.color !== undefined ? <Text color={when.color}>{when.text}</Text> : <Text dimColor>{when.text}</Text>}
         </Box>
-        <Box key={`${key}-b`} flexGrow={1} flexShrink={0} flexDirection="row" columnGap={2} justifyContent="flex-end" marginLeft={2}>
-          {actions.filter(x => x !== false && x !== undefined && x !== null) as never}
-        </Box>
       </Box>
     )
-    // One line a session: its dot, name, memory and when last used, then one plain Open (and Tell, on one that
-    // needs you). Open puts its actions on a line under it: Go to, and Close. Close works on any but this one: a
-    // terminal one quits and its tab closes; a running background one stops (claude attach brings it back); one
-    // that isn't running is removed for good.
+    // One line a session: its dot, name, memory and when last used.
     const sessionRow = (m: MemSession) => {
-      const id = m.ref ?? m.sessionId ?? String(m.pid ?? m.name)
-      const isOwn = m.sessionId === core.ownSessionId
+      const id = idOf(m)
+      const isOwn = isOwnOf(m)
       const quiet = m.lastActive !== undefined ? at - m.lastActive : undefined
       const isStale = quiet !== undefined && quiet > 3 * 3600000 && !m.isWorking && !m.isWaiting
       const used = quiet === undefined ? '' : quiet < 120000 ? 'now' : sinceText(quiet)
       const isAsking = asking === id
-      const closing = isOwn ? undefined : m.kind === 'terminal' ? (m.pid !== undefined ? 'quit' : undefined) : m.ref === undefined ? undefined : m.pid !== undefined ? 'stop' : 'remove'
-      const isIdle = isStale || m.state === 'done' || m.pid === undefined
+      const closing = closingOf(m)
       const name = plainText(m.name)
-      // Go to: a background one in a new tab; a terminal one's tab, found through cmux only.
-      const canOpen = !isOwn && (m.kind !== 'terminal' || canGoTo)
-      const isOpen = shownActs === id && !isAsking
+      const isPicked = pickedRow === id
 
       return (
         <Box key={`peer-${id}`} flexDirection="column">
@@ -1483,23 +1860,9 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
             `peer-${id}`,
             // Every session has its dot: waiting in the warning colour, working in success, the rest dim.
             m.isWaiting ? { color: 'warning' } : m.isWorking ? { color: 'success' } : {},
-            { text: name, bold: m.isWaiting, dim: m.state === 'done' || m.pid === undefined },
+            { text: name, bold: m.isWaiting, dim: m.state === 'done' || m.pid === undefined, isPicked, ...(isOwn ? { tag: 'this one' } : {}), onPress: () => (isPicked ? openRow() : pickRow(id)) },
             { text: m.pid === undefined ? 'off' : hasSizes ? sizeText(m.mb) : '–', ...(m.pid !== undefined && hasSizes && m.mb >= 1500 ? { color: 'error' } : m.pid !== undefined && hasSizes && m.mb >= 600 ? { color: 'warning' } : {}) },
             { text: used, ...(isStale ? { color: 'warning' } : {}) },
-            isOwn
-              ? [<Text key={`peer-own-${id}`} dimColor>this one</Text>]
-              : isAsking
-                ? []
-                : [
-                    (canOpen || closing !== undefined) && <Button key={`peer-open-${id}`} plain label="Open" {...(m.isWaiting ? {} : { dimColor: true })} onPress={() => void update($, sessionOpen, cur => (cur === id ? null : id))} />,
-                    m.isWaiting && 'Input' in ui && <Button key={`peer-tell-${id}`} plain label="Tell" onPress={() => void update($, tellingSession, cur => (cur === id ? null : id))} />,
-                  ],
-          )}
-          {isOpen && (
-            <Box key={`peer-acts-${id}`} flexDirection="row" columnGap={2} paddingLeft={2}>
-              {canOpen && <Button key={`peer-go-${id}`} plain label="Go to" onPress={() => void core.openSession(asPeer(m))} />}
-              {closing !== undefined && <Button key={`mem-close-${id}`} plain label="Close" {...(isIdle ? {} : { dimColor: true })} onPress={() => void update($, stopAsk, () => id)} />}
-            </Box>
           )}
           {/* What the person last asked a session that now waits on them, quoted. */}
           {m.isWaiting && m.lastAsk !== undefined && (
@@ -1516,9 +1879,7 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                 : closing === 'quit'
                   ? `Close ${name}?${m.isWorking ? ' It is working right now.' : ''} It frees ${sizeText(m.mb)} and closes its tab; claude --resume in its folder brings it back.`
                   : `Close ${name}?${m.isWorking ? ' It is working right now.' : ''} It stops and frees ${sizeText(m.mb)}; claude attach brings it back.`,
-              closing === 'remove' ? 'Yes, remove' : 'Yes, close',
-              () => void (closing === 'quit' ? core.closeSession(m) : closing === 'stop' ? core.stopSession(m) : core.removeSession(m)),
-              { yes: `mem-close-yes-${id}`, no: `mem-close-no-${id}` },
+              closing === 'remove' ? 'x removes it' : 'x closes it',
             )}
           {/* A text box where the surface has one (not every surface does). */}
           {telling === id && 'Input' in ui && (
@@ -1526,72 +1887,83 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
               <Box key={`peer-tell-in-${id}`} flexGrow={1}>
                 <ui.Input key={`peer-tell-input-${id}`} placeholder={`A message for ${name}; Enter sends it`} autoFocus onSubmit={(text: string) => void core.tellPeer(asPeer(m), text)} />
               </Box>
-              <Button key={`peer-tell-cancel-${id}`} plain dimColor label="Cancel" onPress={() => void update($, tellingSession, () => null)} />
+              <Button key={`peer-tell-cancel-${id}`} plain dimColor label="Cancel" onPress={() => void io.update.tellingSession(() => null)} />
             </Box>
           )}
         </Box>
       )
     }
-    const leftovers = mem?.leftovers ?? []
-    // One card a group: what needs you here (the warning colour), the rest of this project, and other projects
-    // folded; its word on the left, what it holds flush right.
-    const groupCard = (g: (typeof groups)[number]) => {
+    // One box a group: what needs you here (the warning colour), the rest of this project; its word on the edge, what it holds
+    // flush right. Other projects fold to one line outside a box until opened.
+    const groupBox = (g: (typeof groups)[number]) => {
       const isOthers = g.id === 'others'
-      const isFolded = isOthers && !isOthersOpen
       const waiting = isOthers ? g.rows.filter(m => m.isWaiting).length : 0
       const held = g.rows.reduce((sum, m) => sum + m.mb, 0)
-      const right = [
-        waiting > 0 && <Text key={`peers-w-${g.id}`} color="warning">{`${waiting} need${waiting === 1 ? 's' : ''} you`}</Text>,
-        g.id !== 'needs' && held > 0 && hasSizes && <Text key={`peers-mb-${g.id}`} dimColor>{`${waiting > 0 ? ' · ' : ''}${sizeText(held)}`}</Text>,
-      ].filter(Boolean)
+      const facts: Atom[] = [...(waiting > 0 ? [A(`${waiting} need${waiting === 1 ? 's' : ''} you`, { color: 'warning' })] : []), ...(g.id !== 'needs' && held > 0 && hasSizes ? [dimAtom(`${waiting > 0 ? ' · ' : ''}${sizeText(held)}`)] : [])]
+      if (isOthers && !isOthersOpen) {
+        return (
+          <Box key="peers-others-fold" flexDirection="row" paddingLeft={1}>
+            <Button key="peers-others" plain dimColor label={`▸ ${g.name} · ${g.rows.length}`} onPress={() => void io.update.othersOpen(o => !o)} />
+            {facts.length > 0 && <Box key="peers-others-facts" flexDirection="row">{[dimAtom('  '), ...facts].map((a, i) => atomNode(a, `peers-others-facts-${i}`))}</Box>}
+          </Box>
+        )
+      }
 
-      return card(`peers-${g.id}`, g.id === 'needs' ? 'warning' : 'dim', [
-        cardHead(
-          `peers-h-${g.id}`,
-          isOthers ? (
-            <Button key="peers-others" plain dimColor label={`${isFolded ? '▸' : '▾'} ${g.name} · ${g.rows.length}`} onPress={() => void update($, othersOpen, open => !open)} />
-          ) : g.id === 'needs' ? (
-            <Text key={`peers-n-${g.id}`} bold color="warning">{g.name}</Text>
-          ) : (
-            <Text key={`peers-n-${g.id}`} dimColor>{g.name}</Text>
-          ),
-          right.length > 0 ? right : undefined,
-        ),
-        ...(isFolded ? [] : g.rows.map(sessionRow)),
-        g.id === 'here' && isAlone && <Text key="peers-alone" dimColor>No other sessions. Ones you start elsewhere show here.</Text>,
-      ])
+      return boxed(
+        `peers-${g.id}`,
+        { title: [g.id === 'needs' ? A(g.name, { bold: true, color: 'warning' }) : dimAtom(g.name)], ...(facts.length > 0 ? { facts } : {}) },
+        [
+          ...g.rows.map(sessionRow),
+          g.id === 'here' && isAlone && <Text key="peers-alone" dimColor>No other sessions. Ones you start elsewhere show here.</Text>,
+          isOthers && <Button key="peers-others" plain dimColor label={`▴ ${g.name} · ${g.rows.length}`} onPress={() => void io.update.othersOpen(o => !o)} />,
+        ],
+      )
+    }
+
+    // The keys line: what the keys do, the awake switch at its end (grey and dotless while off; a green ● while on and
+    // something works, the machine held; a hollow ○ while on and all is idle).
+    tabHints = `j k pick   o open${current !== undefined && (current.l !== undefined || (current.m !== undefined && closingOf(current.m) !== undefined)) ? '   x stop' : ''}${current?.m?.isWaiting === true ? '   t tell' : ''}   u refresh${finished.length > 0 ? `   d remove ${finished.length} finished` : ''}`
+    if (awake.available) {
+      awakeHint = (
+        <Button key="keep-awake" plain label="a awake" onPress={core.toggleKeepAwake}>
+          <Text key="keep-awake-t" {...(awake.on ? {} : { dimColor: true })}>{'a awake'}</Text>
+          {awake.on && (isBusy ? <Text key="keep-awake-dot" color="success">{' ●'}</Text> : <Text key="keep-awake-dot">{' ○'}</Text>)}
+        </Button>
+      )
     }
 
     return (
-      <Box key="sessions" flexDirection="column" rowGap={0}>
+      <Box key="sessions" flexDirection="column">
         {/* Only when the Mac is short of memory (macOS's own pressure, not swap, which stays high long after),
             that; and while they're read, or when some can't be, a dim line. */}
         {mem?.pressure !== undefined && mem.pressure >= 2 && (
-          <Box key="sessions-pressure" paddingLeft={2}>
+          <Box key="sessions-pressure" paddingLeft={1}>
             <Text color="error" wrap="truncate-end">Your Mac is short of memory</Text>
           </Box>
         )}
         {mem === null && (
-          <Box key="sessions-reading" paddingLeft={2}>
+          <Box key="sessions-reading" paddingLeft={1}>
             <Text dimColor>Reading your sessions…</Text>
           </Box>
         )}
         {mem?.error !== undefined && (
-          <Box key="sessions-error" paddingLeft={2}>
+          <Box key="sessions-error" paddingLeft={1}>
             <Text dimColor>{`Couldn't read them all: ${clipText(mem.error, 80)}`}</Text>
           </Box>
         )}
         {mem?.note !== undefined && (
-          <Box key="sessions-note" paddingLeft={2}>
+          <Box key="sessions-note" paddingLeft={1}>
             <Text dimColor>{plainText(mem.note)}</Text>
           </Box>
         )}
 
+        {/* What needs you comes first. */}
+        {groups.filter(g => g.id === 'needs').map(groupBox)}
+
         {/* Handoffs only when there are some, each a fold group: its text indented under it, then Send; a sent
             one can be removed. */}
         {drafts.length > 0 &&
-          card('handoffs', 'dim', [
-            cardHead('handoffs-h', <Text key="handoffs-word" dimColor>handoffs</Text>, <Text key="handoffs-n" dimColor>{toSend > 0 ? `${toSend} to send` : `${drafts.length}`}</Text>),
+          boxed('handoffs', { title: [A('handoffs', { color: HANDOFF_TINT })], facts: [dimAtom(toSend > 0 ? `${toSend} to send` : `${drafts.length}`)] }, [
             ...drafts.slice(0, 6).map(ho => {
               const isOpen = ho.id === open?.id
               const sentTo = ho.state === 'sent' ? list.find(p => p.name === ho.to) : undefined
@@ -1600,7 +1972,7 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                 <Box key={`ho-${ho.id}`} flexDirection="column">
                   <Box key={`ho-h-${ho.id}`} flexDirection="row" columnGap={2}>
                     <Box key={`ho-t-${ho.id}`} flexGrow={1} flexShrink={1}>
-                      <Button key={`ho-open-${ho.id}`} plain onPress={() => void update($, selectedHandoff, cur => (cur === ho.id || (cur === null && isOpen) ? '' : ho.id))}>
+                      <Button key={`ho-open-${ho.id}`} plain onPress={() => void io.update.selectedHandoff(cur => (cur === ho.id || (cur === null && isOpen) ? '' : ho.id))}>
                         <Text bold>{isOpen ? '▾ ' : '▸ '}</Text>
                         <Text bold>{plainText(ho.to)}</Text>
                       </Button>
@@ -1618,11 +1990,11 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                       {ho.why && <Text dimColor>{plainText(ho.why)}</Text>}
                       <Text>{stripControl(ho.text)}</Text>
                       {ho.state === 'draft' && (
-                        <Box key="handoff-actions" flexDirection="row" columnGap={2}>
+                        <Box key="handoff-actions" flexDirection="row" columnGap={2} flexWrap="wrap">
                           <Button key="ho-send" plain label="Send" onPress={() => void core.sendHandoff(ho.id)} />
-                          <Button key="ho-change" plain label="Change" onPress={() => void $.prompt.fill({ text: `Change the handoff for ${ho.to}: ` })} />
-                          <Button key="ho-copy" plain label="Copy" onPress={() => void $.ui.copy({ text: ho.text })} />
-                          <Button key="ho-discard" plain label="Discard" onPress={() => void update($, handoffs, all => all.map(x => (x.id === ho.id ? { ...x, state: 'discarded' as const } : x)))} />
+                          <Button key="ho-change" plain label="Change" onPress={() => void io.fill({ text: `Change the handoff for ${ho.to}: ` })} />
+                          <Button key="ho-copy" plain label="Copy" onPress={() => void io.copy({ text: ho.text })} />
+                          <Button key="ho-discard" plain label="Discard" onPress={() => void io.update.handoffs(all => all.map(x => (x.id === ho.id ? { ...x, state: 'discarded' as const } : x)))} />
                           {ho.error && (
                             <Box key="ho-note" flexGrow={1} flexShrink={1} justifyContent="flex-end">
                               <Text color="error" wrap="truncate-end">{`Last try failed: ${ho.error}`}</Text>
@@ -1639,7 +2011,7 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                       {ho.state === 'sent' && (
                         <Box key="handoff-sent" flexDirection="row" columnGap={2}>
                           {sentTo !== undefined && <Button key="ho-watch" plain label="Open that session" onPress={() => void core.openSession(sentTo)} />}
-                          <Button key="ho-remove" plain label="Remove" onPress={() => void update($, handoffs, all => all.map(x => (x.id === ho.id ? { ...x, state: 'discarded' as const } : x)))} />
+                          <Button key="ho-remove" plain label="Remove" onPress={() => void io.update.handoffs(all => all.map(x => (x.id === ho.id ? { ...x, state: 'discarded' as const } : x)))} />
                         </Box>
                       )}
                     </Box>
@@ -1649,18 +2021,17 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
             }),
           ])}
 
-        {groups.map(groupCard)}
+        {groups.filter(g => g.id !== 'needs').map(groupBox)}
         {isAlone && !groups.some(g => g.id === 'here') && (
-          <Box key="peers-alone-line" paddingLeft={2}>
+          <Box key="peers-alone-line" paddingLeft={1}>
             <Text dimColor>No other sessions. Ones you start elsewhere show here.</Text>
           </Box>
         )}
 
         {/* What runs outside every session: booted simulators, and dev servers and test browsers whose
-            session is gone. One line each, on the sessions' grid; a yes before it stops. */}
+            session is gone. One line each, on the sessions' grid; x stops the one picked, after a yes. */}
         {leftovers.length > 0 &&
-          card('leftovers', 'dim', [
-            cardHead('leftovers-h', <Text key="leftovers-word" dimColor>leftovers</Text>, <Text key="leftovers-n" dimColor>{`${leftovers.length} · ${sizeText(leftovers.reduce((sum, l) => sum + l.mb, 0))}`}</Text>),
+          boxed('leftovers', { title: [A('running outside', { color: OUTSIDE_TINT })], facts: [dimAtom(sizeText(leftovers.reduce((sum, l) => sum + l.mb, 0)))] }, [
             ...leftovers.map(l => {
               const key = `left-${l.id}`
               const isAsking = asking === key
@@ -1674,10 +2045,9 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                   {gridRow(
                     key,
                     l.isInUse ? { color: 'success' } : isIdle ? { color: 'warning' } : {},
-                    { text: plainText(l.name), ...(l.detail !== undefined ? { detail: plainText(l.isInUse ? `${l.detail}, in use` : l.detail) } : {}) },
+                    { text: plainText(l.name), isPicked: pickedRow === key, ...(l.detail !== undefined ? { detail: plainText(l.isInUse ? `${l.detail}, in use` : l.detail) } : {}), onPress: () => pickRow(key) },
                     { text: sizeText(l.mb), ...(l.mb >= 1500 ? { color: 'error' } : l.mb >= 600 ? { color: 'warning' } : {}) },
                     { text: when, ...(isIdle ? { color: 'warning' } : {}) },
-                    isAsking ? [] : [<Button key={`${key}-stop`} plain label="Stop" {...(isIdle ? {} : { dimColor: true })} onPress={() => void update($, stopAsk, () => key)} />],
                   )}
                   {isAsking &&
                     confirmRow(
@@ -1685,65 +2055,54 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
                       l.kind === 'simulator'
                         ? `Shut down the ${l.name}? ${l.detail === 'no app running' ? 'Nothing runs in it.' : `${l.detail} in it.`} It frees ${sizeText(l.mb)}.`
                         : `Stop the ${l.name}${l.detail !== undefined ? ` in ${l.detail}` : ''}?${l.isInUse ? ' Something is connected to it right now.' : ''} It frees ${sizeText(l.mb)}.`,
-                      l.kind === 'simulator' ? 'Yes, shut down' : 'Yes, stop',
-                      () => void core.stopLeftover(l),
-                      { yes: `${key}-yes`, no: `${key}-no` },
+                      l.kind === 'simulator' ? 'x shuts it down' : 'x stops it',
                     )}
                 </Box>
               )
             }),
           ])}
         {finished.length > 0 && removing && (
-          <Box key="peers-clean-ask" flexDirection="row" columnGap={2} paddingLeft={2}>
-            <Box key="peers-clean-ask-t" flexGrow={1} flexShrink={1}>
-              <Text wrap="truncate-end">{`Delete ${finished.length === 1 ? 'this finished session' : `these ${finished.length} finished sessions`} for good? ${finished.map(p => plainText(p.name)).join(', ')}`}</Text>
+          <Box key="peers-clean-ask" flexDirection="column" paddingLeft={1}>
+            <Text>{`Delete ${finished.length === 1 ? 'this finished session' : `these ${finished.length} finished sessions`} for good? ${finished.map(p => plainText(p.name)).join(', ')}`}</Text>
+            <Box key="peers-clean-ask-k" flexDirection="row">
+              <Text color="error">d deletes them</Text>
+              <Text dimColor>{'  ·  any other key keeps them'}</Text>
             </Box>
-            <Button key="peers-clean-yes" plain onPress={() => void core.removeFinished()}>
-              <Text color="error">Yes, delete</Text>
-            </Button>
-            <Button key="peers-clean-no" plain label="Keep them" onPress={() => void update($, confirmRemove, () => false)} />
           </Box>
         )}
-        {/* The footer: when they were read, and the tab's secondary links. */}
-        {footer('sessions-foot', [
-          mem !== null && <Text key="sessions-checked" dimColor>{`Checked ${checkedText(at - mem.at)}`}</Text>,
-          <Button
-            key="sessions-refresh"
-            plain
-            dimColor
-            label="Refresh"
-            onPress={() => {
-              core.forgetListing()
-              void core.refreshPeers()
-              void core.refreshMemory()
-            }}
-          />,
-          finished.length > 0 && !removing && <Button key="peers-clean" plain dimColor label={`Remove ${finished.length} finished`} onPress={() => void update($, confirmRemove, () => true)} />,
-        ])}
+        <Box key="sessions-keys" display="none">
+          <Button key="sess-next" label="Next row" hotkey="j" onPress={keyed(nextRow)} />
+          <Button key="sess-prev" label="Previous row" hotkey="k" onPress={keyed(prevRow)} />
+          <Button key="sess-open" label="Open it" hotkey="o" onPress={keyed(openRow)} />
+          <Button key="sess-stop" label="Stop it" hotkey="x" onPress={keyed(stopRow)} />
+          <Button key="sess-tell" label="Tell it" hotkey="t" onPress={keyed(tellRow)} />
+          <Button key="sessions-refresh" label="Refresh" hotkey="u" onPress={keyed(refreshAll)} />
+          <Button key="peers-clean" label="Remove the finished" hotkey="d" onPress={keyed(removeFinishedNow)} />
+          {awake.available && <Button key="keep-awake-key" label="Keep awake" hotkey="a" onPress={keyed(core.toggleKeepAwake)} />}
+        </Box>
       </Box>
     )
   }
 
   // ---------------------------------------------------------- Changes
-  // Two cards, stacked: the worktrees, one line each, then what changed as a tree of folders with a dot per file
-  // type, each name in the colour of what happened to it.
+  // The branch in a rounded box (its name the title, how it stands against its upstream on the edge), what changed inside it:
+  // flat paths while there are fewer than 9 files, else a tree of folders; the count once at the foot with the totals and the
+  // last commit. The worktrees get a box of their own only when there is more than one. u reads git again.
   const changesBody = async () => {
-    const view = await read($, changes)
-    // The changes card's heading: its word, and what it holds flush right.
-    const changesHead = (right?: RenderChildren) => cardHead('ch-h', <Text key="ch-word" dimColor>changes</Text>, right)
+    const view = await io.read.changes()
     if (view === null) {
       void core.refreshChanges(true)
 
       return (
-        <Box key="changes" flexDirection="column" rowGap={0}>
-          {card('ch-changes', 'dim', [changesHead(), <Text key="ch-reading" dimColor>Reading git…</Text>])}
+        <Box key="changes" flexDirection="column">
+          {boxed('ch-changes', { title: [A('changes', { dim: true })] }, <Text key="ch-reading" dimColor>Reading git…</Text>)}
         </Box>
       )
     }
-    const closed = new Set(await read($, changesClosed))
-    const open = await read($, changeOpen)
-    const diff = await read($, changeDiff)
-    const showClean = await read($, checkoutsOpen)
+    const closed = new Set(await io.read.changesClosed())
+    const open = await io.read.changeOpen()
+    const diff = await io.read.changeDiff()
+    const showClean = await io.read.checkoutsOpen()
     const tilde = (path: string) => (core.home !== '' && path.startsWith(core.home) ? `~${path.slice(core.home.length)}` : path)
     const main = view.checkouts[0]?.path ?? view.root
     const groups = (
@@ -1763,21 +2122,19 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
         {removed > 0 && <Text color="error">{`−${removed}`}</Text>}
       </Box>
     )
-    // How it stands against its upstream, in words: "152 behind develop", "3 ahead of main, 2 behind".
-    const upstreamName = (view.upstream ?? '').replace(/^[^/]+\//, '')
+    // How it stands against its upstream, in a few words for the box's edge: "in sync", "3 ahead, 2 behind".
     const where =
       view.upstream === undefined
         ? 'not on the remote yet'
         : view.ahead === 0 && view.behind === 0
-          ? `in sync with ${upstreamName}`
+          ? 'in sync'
           : view.behind === 0
-            ? `${view.ahead} ahead of ${upstreamName}`
+            ? `${view.ahead} ahead`
             : view.ahead === 0
-              ? `${view.behind} behind ${upstreamName}`
-              : `${view.ahead} ahead of ${upstreamName}, ${view.behind} behind`
+              ? `${view.behind} behind`
+              : `${view.ahead} ahead, ${view.behind} behind`
 
-    // The worktrees: each one with uncommitted work, the main checkout and the one shown, then the
-    // clean rest a press away.
+    // The worktrees: each one with uncommitted work, the main checkout and the one shown, then the clean rest a press away.
     const branchOf = (c: Checkout) => plainText(c.branch ?? 'detached')
     // The one shown first, then the rest in git's order.
     const listed = view.checkouts
@@ -1785,46 +2142,40 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
       .sort((x, y) => Number(y.path === view.root) - Number(x.path === view.root))
     const hiddenClean = view.checkouts.length - listed.length
     // Branch names in one column, so the folders and counts line up.
-    const branchWidth = Math.min(34, Math.max(...(listed.length > 0 ? listed : [{ branch: view.branch } as Checkout]).map(c => branchOf(c).length)))
+    const branchWidth = Math.min(20, Math.max(...(listed.length > 0 ? listed : [{ branch: view.branch } as Checkout]).map(c => branchOf(c).length)))
     const worktreeRow = (c: Checkout) => {
       const isShown = c.path === view.root
 
       return (
         <Box key={`wt-${c.path}`} flexDirection="column">
-        <Box key={`wt-r-${c.path}`} flexDirection="row" columnGap={2}>
-          <Box key={`wt-n-${c.path}`} flexGrow={1} flexShrink={1} flexDirection="row">
-            <Box key={`wt-m-${c.path}`} flexShrink={0} width={2}>
-              {/* Every worktree has a dot: the one shown in success, uncommitted work in warning, clean dim. */}
-              {isShown ? <Text color="success">●</Text> : c.changed > 0 ? <Text color="warning">●</Text> : <Text dimColor>●</Text>}
+          <Box key={`wt-r-${c.path}`} flexDirection="row" columnGap={1}>
+            <Box key={`wt-n-${c.path}`} flexGrow={1} flexShrink={1} flexDirection="row" overflow="hidden">
+              <Box key={`wt-m-${c.path}`} flexShrink={0} width={2}>
+                {/* Every worktree has a dot: the one shown in success, uncommitted work in warning, clean dim. */}
+                {isShown ? <Text color="success">●</Text> : c.changed > 0 ? <Text color="warning">●</Text> : <Text dimColor>●</Text>}
+              </Box>
+              <Box key={`wt-b-${c.path}`} flexShrink={0} width={branchWidth + 2}>
+                <Button key={`checkout-${c.path}`} plain onPress={() => void core.pickCheckout(c.path)}>
+                  <Text color={BAND_COLORS.branch}>{clipText(branchOf(c), branchWidth)}</Text>
+                </Button>
+              </Box>
+              <Box key={`wt-f-${c.path}`} flexShrink={1}>
+                <Text dimColor wrap="truncate-end">{c.path === main ? 'main checkout' : c.path.startsWith(`${main}/`) ? c.path.slice(main.length + 1) : tilde(c.path)}</Text>
+              </Box>
             </Box>
-            <Box key={`wt-b-${c.path}`} flexShrink={0} width={branchWidth + 2}>
-              <Button key={`checkout-${c.path}`} plain onPress={() => void core.pickCheckout(c.path)}>
-                <Text color="suggestion">{clipText(branchOf(c), branchWidth)}</Text>
-              </Button>
+            <Box key={`wt-c-${c.path}`} flexShrink={0} flexDirection="row">
+              {c.changed > 0 ? <Text>{`${c.changed} changed`}</Text> : <Text dimColor>clean</Text>}
+              {c.changed > 0 && c.newest > 0 && <Text dimColor>{` · ${sinceText(at - c.newest)}`}</Text>}
             </Box>
-            <Box key={`wt-f-${c.path}`} flexShrink={1}>
-              <Text dimColor wrap="truncate-end">{c.path === main ? 'main checkout' : c.path.startsWith(`${main}/`) ? c.path.slice(main.length + 1) : tilde(c.path)}</Text>
+            {/* Switch moves this session there: `/cd <folder>` in the prompt for the person's Enter. */}
+            <Box key={`wt-s-${c.path}`} flexShrink={0} width={6} justifyContent="flex-end">
+              {c.path === view.own ? (
+                <Text dimColor>here</Text>
+              ) : (
+                <Button key={`switch-${c.path}`} plain label="Switch" onPress={() => void io.fill({ text: `/cd ${c.path}` })} />
+              )}
             </Box>
           </Box>
-          <Box key={`wt-c-${c.path}`} flexShrink={0} flexDirection="row">
-            {c.changed > 0 ? <Text>{`${c.changed} changed`}</Text> : <Text dimColor>clean</Text>}
-            {c.changed > 0 && c.newest > 0 && <Text dimColor>{` · ${sinceText(at - c.newest)}`}</Text>}
-          </Box>
-          {/* Switch moves this session there: `/cd <folder>` in the prompt for the person's Enter. */}
-          <Box key={`wt-s-${c.path}`} flexShrink={0} width={6} justifyContent="flex-end">
-            {c.path === view.own ? (
-              <Text dimColor>here</Text>
-            ) : (
-              <Button key={`switch-${c.path}`} plain label="Switch" onPress={() => void $.prompt.fill({ text: `/cd ${c.path}` })} />
-            )}
-          </Box>
-        </Box>
-        {/* The one shown, alone, has its standing and last commit under its folder. */}
-        {isShown && (
-          <Box key={`wt-d-${c.path}`} paddingLeft={2 + branchWidth + 2}>
-            <Text dimColor wrap="truncate-end">{`${where}${view.last !== undefined ? ` · ${view.last.hash} ${view.last.subject}${view.last.at !== undefined ? ` · ${sinceText(at - view.last.at)}` : ''}` : ''}`}</Text>
-          </Box>
-        )}
         </Box>
       )
     }
@@ -1861,7 +2212,7 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
             `diff-a-${key}`,
             <Box key={`diff-a-b-${key}`} flexDirection="row" columnGap={2}>
               <Button key={`diff-full-${key}`} plain label="Open full diff" onPress={() => void core.openFullDiff(f)} />
-              <Button key={`diff-close-${key}`} plain dimColor label="Close" onPress={() => void update($, changeOpen, () => null)} />
+              <Button key={`diff-close-${key}`} plain dimColor label="Close" onPress={() => void io.update.changeOpen(() => null)} />
             </Box>,
           )}
         </Box>
@@ -1869,329 +2220,115 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
     }
 
     const fileCount = new Set(view.files.map(f => f.path)).size + view.more
-    // Folders fold only when there are many files (more than 8); a short list shows whole, its folders plain dim lines.
-    const canFold = fileCount > 8
-    const fold = (key: string) => void update($, changesClosed, list => (list.includes(key) ? list.filter(k => k !== key) : [...list, key]))
-    // A row of the tree: a folder's line, or a file two spaces in under it; no guides, no status letter: a file's
-    // name is green when added, red when deleted, warning in a conflict, plain when modified.
+    // Under 9 files the paths are flat, a row each (the folder dim before the name); from 9 on, a tree whose folders fold.
+    const isFlat = fileCount < 9
+    const fold = (key: string) => void io.update.changesClosed(list => (list.includes(key) ? list.filter(k => k !== key) : [...list, key]))
+    // A file's name is green when added, red when deleted, warning in a conflict, plain when modified.
+    const tintOf = (f: FileChange) => (f.letter === 'A' || f.letter === 'U' ? 'success' : f.letter === 'D' ? 'error' : f.letter === '!' ? 'warning' : undefined)
+    // One file: its folder (flat paths only) and name, the lines it changed flush right; a press opens its diff.
+    const fileRow = (f: FileChange, key: string, depth: number, dir: string) => {
+      const name = plainText(f.path.replace(/\/$/, '').split('/').pop() ?? f.path) + (f.path.endsWith('/') ? '/' : '')
+      const tint = tintOf(f)
+
+      return (
+        <Box key={`ch-${key}`} flexDirection="column">
+          <Box key={`ch-r-${key}`} flexDirection="row" columnGap={1}>
+            <Box key={`ch-n-${key}`} flexGrow={1} flexShrink={1} flexDirection="row" paddingLeft={2 * depth} overflow="hidden">
+              {dir !== '' && <Text dimColor>{plainText(dir)}</Text>}
+              <Button key={`file-${key}`} plain label={name} onPress={() => void core.toggleChange(f, key)}>
+                {tint !== undefined ? <Text color={tint}>{name}</Text> : <Text>{name}</Text>}
+              </Button>
+              {f.from !== undefined && <Text dimColor wrap="truncate-end">{`  from ${plainText(f.from)}`}</Text>}
+            </Box>
+            {counts(f.added ?? 0, f.removed ?? 0, `ch-c-${key}`)}
+          </Box>
+          {open === key && diffBlock(f, key, depth)}
+        </Box>
+      )
+    }
+    // A row of the tree: a folder's line, or a file two spaces in under it.
     const row = (r: TreeRow) => {
       if (r.kind === 'folder') {
         return (
           <Box key={`ch-${r.key}`} flexDirection="row" paddingLeft={2 * r.depth}>
-            {canFold ? <Button key={`folder-${r.key}`} plain dimColor label={`${r.open ? '▾' : '▸'} ${plainText(r.name)}`} onPress={() => fold(r.key)} /> : <Text dimColor>{plainText(r.name)}</Text>}
+            <Button key={`folder-${r.key}`} plain dimColor label={`${r.open ? '▾' : '▸'} ${plainText(r.name)}`} onPress={() => fold(r.key)} />
             {!r.open && <Text dimColor>{`  ${r.files} file${r.files === 1 ? '' : 's'}`}</Text>}
           </Box>
         )
       }
-      const f = r.change
-      const name = plainText(r.name)
-      const tint = f.letter === 'A' || f.letter === 'U' ? 'success' : f.letter === 'D' ? 'error' : f.letter === '!' ? 'warning' : undefined
 
-      return (
-        <Box key={`ch-${r.key}`} flexDirection="column">
-          <Box key={`ch-r-${r.key}`} flexDirection="row" columnGap={2}>
-            <Box key={`ch-n-${r.key}`} flexGrow={1} flexShrink={1} flexDirection="row" paddingLeft={2 * r.depth}>
-              <Text color={fileColor(r.name)}>{'● '}</Text>
-              <Button key={`file-${r.key}`} plain label={name} onPress={() => void core.toggleChange(f, r.key)}>
-                {tint !== undefined ? <Text color={tint}>{name}</Text> : <Text>{name}</Text>}
-              </Button>
-              {f.from !== undefined && <Text dimColor wrap="truncate-end">{`  from ${f.from}`}</Text>}
-            </Box>
-            {counts(f.added ?? 0, f.removed ?? 0, `ch-c-${r.key}`)}
-          </Box>
-          {open === r.key && diffBlock(f, r.key, r.depth)}
-        </Box>
-      )
+      return fileRow(r.change, r.key, r.depth, '')
     }
+    // Flat: the folder of each file in front of its name, ending in "/".
+    const flatRows = (files: FileChange[], group: string) =>
+      [...files]
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .map(f => {
+          const parts = f.path.replace(/\/$/, '').split('/')
+
+          return fileRow(f, `${group}:${f.path}`, 0, parts.length > 1 ? `${parts.slice(0, -1).join('/')}/` : '')
+        })
     const added = sum(view.files, f => f.added)
     const removed = sum(view.files, f => f.removed)
     const isClean = view.error === undefined && groups.length === 0 && view.more === 0
+    const lastCommit =
+      view.last !== undefined ? `last commit ${view.last.at !== undefined ? `${sinceText(at - view.last.at)} · ` : `${view.last.hash} `}${view.last.subject}` : undefined
+
+    tabHints = 'enter diff   u refresh   1 2 3 tabs'
 
     return (
-      <Box key="changes" flexDirection="column" rowGap={0}>
-        {/* The worktrees, the one shown first with its standing under it. */}
-        {card('ch-worktrees', 'dim', [
-          cardHead('ch-wt-h', <Text key="ch-wt-word" dimColor>worktrees</Text>, <Text key="ch-wt-n" dimColor>{`${Math.max(1, view.checkouts.length)}`}</Text>),
-          ...(view.checkouts.length > 0 ? listed : [{ path: view.root, branch: view.branch, changed: view.files.length, newest: 0 }]).map(worktreeRow),
-          (hiddenClean > 0 || showClean) && (
-            <Box key="ch-wt-more" flexDirection="row" paddingLeft={2}>
-              <Button
-                key="worktrees-clean"
-                plain
-                dimColor
-                label={showClean ? 'Hide the clean ones' : `… ${hiddenClean} more, all clean`}
-                onPress={() => void update($, checkoutsOpen, all => !all)}
-              />
-            </Box>
-          ),
-        ])}
-        {/* What changed: one line when clean; else its total flush right in the heading, then the tree, under a
-            small dim heading per group only when there's more than one. */}
-        {isClean
-          ? card('ch-changes', 'dim', [cardHead('ch-h', [<Text key="ch-word" dimColor>changes</Text>, <Text key="ch-clean" dimColor>{' · nothing to commit'}</Text>])])
-          : card('ch-changes', 'dim', [
-              changesHead(
-                view.error === undefined
-                  ? [added > 0 && <Text key="ch-h-a" color="success">{`+${added}`}</Text>, removed > 0 && <Text key="ch-h-r" color="error">{`${added > 0 ? ' ' : ''}−${removed}`}</Text>, <Text key="ch-h-n" dimColor>{`${added > 0 || removed > 0 ? ' · ' : ''}${fileCount}`}</Text>]
-                  : undefined,
-              ),
-              view.error !== undefined && <Text key="ch-error" color="error">{plainText(view.error)}</Text>,
-              ...(view.error !== undefined
-                ? []
-                : groups.map(g => (
-                    <Box key={`grp-${g.id}`} flexDirection="column">
-                      {groups.length > 1 && <Text key={`grp-h-${g.id}`} dimColor>{g.name}</Text>}
-                      {treeRows(g.files, g.id, canFold ? closed : new Set()).map(row)}
-                    </Box>
-                  ))),
-              view.error === undefined && view.more > 0 && <Text key="ch-more" dimColor>{`… and ${view.more} more files not listed`}</Text>,
-            ])}
-        {/* The footer: when git was read (it follows edits every few seconds while this tab shows), Refresh, and
-            back to following the latest edit once a worktree was picked. */}
-        {footer('ch-foot', [
-          <Text key="ch-checked" dimColor>{`Checked ${checkedText(at - view.at)}`}</Text>,
-          <Button key="changes-refresh" plain dimColor label="Refresh" onPress={() => void core.refreshChanges(true)} />,
-          !view.following && <Button key="changes-follow" plain dimColor label="Follow my edits" onPress={() => void core.pickCheckout(null)} />,
-        ])}
-      </Box>
-    )
-  }
-
-  // ---------------------------------------------------------- Learn
-  const learnBody = async () => {
-    // Each day's helpers, across sessions, for its day's header.
-    const days = await core.helperDays()
-    const view = await read($, learnView)
-    const openSlot = await read($, learnSelected)
-    const limit = await read($, learnLimit)
-    const explained = await read($, explanations)
-    const openWork = await read($, learnWorkOpen)
-    const entries = await core.entriesNow()
-    const all = conceptsOf(entries)
-    const byKey = new Map(all.map(c => [c.key, c]))
-    const topicCount = new Set(all.map(c => c.topic).filter(t => t !== undefined)).size
-    // Where a lesson came from, as a title: "task: client filter" reads "Client filter".
-    const fromText = (from: string) => {
-      const bare = plainText(from).replace(/^task:\s*/i, '')
-
-      return bare.charAt(0).toUpperCase() + bare.slice(1)
-    }
-
-    // An idea opened: indented under it, no box. Its topic and how often, the note, where it came up (one
-    // line each), then the plain-word actions.
-    const ideaDetail = (c: Concept, slot: string, note: string | undefined) => {
-      const text = explained[c.key]
-
-      return (
-        <Box key={`detail-${slot}`} flexDirection="column" paddingLeft={2}>
-          <Text dimColor>{`${c.topic ?? 'Not sorted yet'} · came up ${c.seen.length === 1 ? 'once' : `${c.seen.length} times`}`}</Text>
-          {note !== undefined && note !== '' && <Text>{note}</Text>}
-          {c.seen.map((seen, i) => (
-            <Box key={`seen-${slot}-${i}`} flexDirection="row" overflow="hidden">
-              <Text dimColor>{`${shortDay(seen.at, at)} · `}</Text>
-              <Text wrap="truncate-end">{fromText(seen.from)}</Text>
-            </Box>
-          ))}
-          <Box key={`detail-actions-${slot}`} flexDirection="row" columnGap={2}>
-            <Button
-              key={`explain-${slot}`}
-              plain
-              label={text === undefined ? 'Explain it more' : text === '…' ? 'Writing…' : 'Explain it again'}
-              onPress={() => void core.explainIdea(c.key)}
-            />
-            <Button
-              key={`ask-${slot}`}
-              plain
-              label="Ask Claude"
-              onPress={() => void $.prompt.fill({ text: `Teach me "${c.idea}" using where it shows up in this codebase: ` })}
-            />
-          </Box>
-          {/* e explains the open idea, on a hidden button as the tabs' keys are. */}
-          <Box key={`explain-key-${slot}`} display="none">
-            <Button key={`explain-hot-${slot}`} label="Explain it" hotkey="e" onPress={() => void core.explainIdea(c.key)} />
-          </Box>
-          {text === '…' && <Text dimColor>Writing a plain-English explanation…</Text>}
-          {text !== undefined && text !== '…' && (
-            <Box key={`explained-${slot}`} flexDirection="column">
-              <Text dimColor>Explained</Text>
-              <ui.Markdown key={`explained-md-${slot}`} text={text} />
-              <Box key={`explained-actions-${slot}`} flexDirection="row">
-                <Button key={`keep-${slot}`} plain label="Add it to my log" onPress={() => void core.addExplanationToLog(c.key)} />
+      <Box key="changes" flexDirection="column">
+        {/* The worktrees, only when there is more than one. */}
+        {view.checkouts.length > 1 &&
+          boxed('ch-worktrees', { title: [A('worktrees', { dim: true })], facts: [dimAtom(`${view.checkouts.length}`)] }, [
+            ...listed.map(worktreeRow),
+            (hiddenClean > 0 || showClean) && (
+              <Box key="ch-wt-more" flexDirection="row">
+                <Button key="worktrees-clean" plain dimColor label={showClean ? 'Hide the clean ones' : `… ${hiddenClean} more, all clean`} onPress={() => void io.update.checkoutsOpen(all => !all)} />
               </Box>
-            </Box>
-          )}
-        </Box>
-      )
-    }
-
-    // One idea's line: its topic's ◆, the idea as the button that opens it, how often it came up, dim.
-    // `note`, why it mattered in that piece of work, shows first once it's open.
-    const ideaRow = (where: string, c: Concept, note?: string) => {
-      const slot = `${where}:${c.key}`
-      const isOpen = openSlot === slot
-
-      return (
-        <Box key={`idea-${slot}`} flexDirection="column">
-          <Box key={`idea-h-${slot}`} flexDirection="row" columnGap={1}>
-            <Box key={`idea-m-${slot}`} flexShrink={0}>
-              <Text color={topicColor(c.topic)}>◆</Text>
-            </Box>
-            <Box key={`idea-t-${slot}`} flexGrow={1} flexShrink={1}>
-              <Button key={`idea-v-${slot}`} plain label={clipText(c.idea, Math.max(16, width - 14))} onPress={() => void update($, learnSelected, cur => (cur === slot ? null : slot))} />
-            </Box>
-            {c.seen.length > 1 && (
-              <Box key={`idea-n-${slot}`} flexShrink={0} marginLeft={1}>
-                <Text dimColor>{`×${c.seen.length}`}</Text>
-              </Box>
-            )}
-          </Box>
-          {isOpen && ideaDetail(c, slot, note ?? c.seen[c.seen.length - 1]?.text)}
-        </Box>
-      )
-    }
-
-    // Recent and Topics: a selector of plain words, the one shown bold and underlined in the accent; r and t
-    // press them from hidden buttons, as the tabs' number keys do.
-    const pickView = async (id: LearnView) => {
-      await update($, learnView, () => id)
-      await update($, learnSelected, () => null)
-    }
-    const viewWord = (id: LearnView, name: string) =>
-      view === id ? (
-        <Button key={`lv-${id}`} plain onPress={() => void pickView(id)}>
-          <Text bold underline color="suggestion">{name}</Text>
-        </Button>
-      ) : (
-        <Button key={`lv-${id}`} plain dimColor label={name} onPress={() => void pickView(id)} />
-      )
-
-    // A day's numbers for its header: its helpers, any stopped, its tokens and its models.
-    const dayFacts = (at0: number) => {
-      const d = days[dayOf(at0)]
-      if (d === undefined) return null
-      const n = d.done + d.failed
-      const models = Object.entries(d.models).sort(([, x], [, y]) => y - x)
-
-      return (
-        <Box key={`day-f-${dayOf(at0)}`} flexDirection="row" flexShrink={0}>
-          <Text dimColor>{`${n} helper${n === 1 ? '' : 's'}`}</Text>
-          {d.failed > 0 && <Text dimColor>{' · '}</Text>}
-          {d.failed > 0 && <Text color="error">{`${d.failed} stopped`}</Text>}
-          {(d.tokens ?? 0) > 0 && <Text dimColor>{` · ${tokensText(d.tokens ?? 0)}`}</Text>}
-          {models.length > 0 && <Text dimColor>{' · '}</Text>}
-          {models.map(([name, count], i) => (
-            <Text key={`day-m-${dayOf(at0)}-${name}`} color={modelOf(name).color}>{`${i > 0 ? '  ' : ''}${count} ${name}`}</Text>
-          ))}
-        </Box>
-      )
-    }
-
-    // Each day once, its numbers flush right; then each piece of work on one line (pressing it shows what
-    // we did), its lessons a line each under it.
-    const recentBody = () => {
-      const sessions = sessionsOf(entries)
-      const shown = sessions.slice(0, Math.max(limit, 10))
-      const byDay: { day: string; at: number; items: { ss: (typeof sessions)[number]; si: number }[] }[] = []
-      shown.forEach((ss, si) => {
-        const day = shortDay(ss.at, at)
-        const last = byDay[byDay.length - 1]
-        if (last !== undefined && last.day === day) last.items.push({ ss, si })
-        else byDay.push({ day, at: ss.at, items: [{ ss, si }] })
-      })
-      // Helpers ran today with no lesson yet: today's header still carries their numbers.
-      if (byDay[0]?.day !== 'Today' && days[dayOf(at)] !== undefined) byDay.unshift({ day: 'Today', at, items: [] })
-
-      return (
-        <Box key="learn-recent" flexDirection="column" rowGap={1}>
-          {sessions.length === 0 && <Text dimColor>No lessons yet. They show here when a task finishes; /learn saves one now.</Text>}
-          {byDay.map(d => (
-            <Box key={`day-${d.day}`} flexDirection="column">
-              <Box key={`day-h-${d.day}`} flexDirection="row" columnGap={2}>
-                <Box key={`day-n-${d.day}`} flexGrow={1} flexShrink={1}>
-                  <Text bold>{d.day}</Text>
-                </Box>
-                {dayFacts(d.at)}
-              </Box>
-              {d.items.map(({ ss, si }) => {
-                const workKey = `${ss.at}:${ss.from}`
-                const isOpen = openWork === workKey
-
-                return (
-                  <Box key={`ss-${si}`} flexDirection="column" paddingLeft={2}>
-                    <Box key={`ss-h-${si}`} flexDirection="row">
-                      <Button key={`work-${si}`} plain label={clipText(fromText(ss.from), Math.max(16, width - 4))} onPress={() => void update($, learnWorkOpen, cur => (cur === workKey ? null : workKey))} />
-                    </Box>
-                    {isOpen && ss.what && (
-                      <Box key={`ss-w-${si}`} paddingLeft={2}>
-                        <Text dimColor>{ss.what}</Text>
-                      </Box>
-                    )}
-                    <Box key={`ss-l-${si}`} flexDirection="column" paddingLeft={2}>
-                      {ss.lessons.map(l => {
-                        const c = byKey.get(ideaKey(l.idea))
-
-                        return c === undefined ? null : ideaRow(`r${si}`, c, l.text)
-                      })}
-                    </Box>
+            ),
+          ])}
+        {/* What changed: the branch for the title, its standing on the edge; the files, then their count once with the totals. */}
+        {boxed(
+          'ch-changes',
+          { title: [A(plainText(view.branch ?? 'detached'), { color: BAND_COLORS.branch })], facts: [dimAtom(where)] },
+          [
+            view.error !== undefined && <Text key="ch-error" color="error">{plainText(view.error)}</Text>,
+            isClean && <Text key="ch-clean" dimColor>nothing to commit</Text>,
+            ...(view.error !== undefined
+              ? []
+              : groups.map(g => (
+                  <Box key={`grp-${g.id}`} flexDirection="column">
+                    {groups.length > 1 && <Text key={`grp-h-${g.id}`} dimColor>{g.name}</Text>}
+                    {isFlat ? flatRows(g.files, g.id) : treeRows(g.files, g.id, closed).map(row)}
                   </Box>
-                )
-              })}
-            </Box>
-          ))}
-          {sessions.length > shown.length && (
-            <Box key="lv-more-row" paddingLeft={2}>
-              <Button key="lv-more" plain dimColor label={`… ${sessions.length - shown.length} older · show more`} onPress={() => void update($, learnLimit, n => Math.max(n, 10) + 10)} />
-            </Box>
-          )}
-        </Box>
-      )
-    }
-
-    const topicsBody = () => {
-      const groups = [...TOPICS, undefined]
-        .map(topic => ({ topic, items: all.filter(c => c.topic === topic) }))
-        .filter(g => g.items.length > 0)
-
-      return (
-        <Box key="learn-topics" flexDirection="column" rowGap={1}>
-          {all.length === 0 && <Text dimColor>No ideas yet. They show here when a task finishes; /learn saves one now.</Text>}
-          {groups.map(g => (
-            <Box key={`tg-${g.topic ?? 'none'}`} flexDirection="column">
-              <Box key={`tg-h-${g.topic ?? 'none'}`} flexDirection="row" columnGap={2}>
-                <Box key={`tg-n-${g.topic ?? 'none'}`} flexGrow={1} flexShrink={1}>
-                  <Text bold>{g.topic ?? 'Not sorted yet'}</Text>
+                ))),
+            view.error === undefined && view.more > 0 && <Text key="ch-more" dimColor>{`… and ${view.more} more files not listed`}</Text>,
+            view.error === undefined && !isClean && (
+              <Box key="ch-total" flexDirection="column">
+                <Box key="ch-total-gap" height={1} />
+                <Box key="ch-total-row" flexDirection="row" columnGap={1}>
+                  <Box key="ch-total-n" flexGrow={1} flexShrink={1}>
+                    <Text dimColor wrap="truncate-end">{`${fileCount} file${fileCount === 1 ? '' : 's'}`}</Text>
+                  </Box>
+                  {counts(added, removed, 'ch-total-c')}
                 </Box>
-                <Text dimColor>{`${g.items.length} idea${g.items.length === 1 ? '' : 's'}`}</Text>
               </Box>
-              <Box key={`tg-b-${g.topic ?? 'none'}`} flexDirection="column" paddingLeft={2}>
-                {g.items.map(c => ideaRow('t', c))}
+            ),
+            lastCommit !== undefined && (
+              <Box key="ch-last" flexDirection="row">
+                <Text dimColor wrap="truncate-end">{plainText(lastCommit)}</Text>
               </Box>
-            </Box>
-          ))}
-        </Box>
-      )
-    }
-
-    return (
-      <Box key="learn" flexDirection="column" rowGap={1}>
-        <Box key="learn-head" flexDirection="row" columnGap={2}>
-          <Box key="learn-head-l" flexDirection="row" flexGrow={1} flexShrink={1} columnGap={2}>
-            <Text dimColor bold>{'LEARN '}</Text>
-            {viewWord('recent', 'Recent')}
-            {viewWord('topics', 'Topics')}
+            ),
+          ],
+        )}
+        {!view.following && (
+          <Box key="ch-follow" flexDirection="row" paddingLeft={1}>
+            <Button key="changes-follow" plain dimColor label="Follow my edits" onPress={() => void core.pickCheckout(null)} />
           </Box>
-          <Button key="learn-save" plain label="Save what we just did" onPress={() => void $.prompt.submit({ text: LEARN_PROMPT })} />
-          <Box key="learn-keys" display="none">
-            <Button key="lv-key-recent" label="Recent" hotkey="r" onPress={() => void pickView('recent')} />
-            <Button key="lv-key-topics" label="Topics" hotkey="t" onPress={() => void pickView('topics')} />
-          </Box>
-        </Box>
-
-        {view === 'topics' ? topicsBody() : recentBody()}
-
-        <Box key="learn-actions" flexDirection="row" columnGap={2} overflow="hidden">
-          <Button key="log-open" plain dimColor label="Open the log" onPress={() => void core.openLog()} />
-          <Text dimColor wrap="truncate-end">{all.length > 0 ? `${core.logShown()} · ${all.length} idea${all.length === 1 ? '' : 's'} in ${topicCount} topic${topicCount === 1 ? '' : 's'}` : core.logShown()}</Text>
+        )}
+        <Box key="ch-keys" display="none">
+          <Button key="changes-refresh" label="Refresh" hotkey="u" onPress={keyed(() => void core.refreshChanges(true))} />
         </Box>
       </Box>
     )
@@ -2202,29 +2339,31 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, core: PanelCore) {
       ? await agentsBody()
       : current === 'changes'
         ? await changesBody()
-        : current === 'sessions'
-          ? await sessionsBody()
-          : await learnBody()
+        : await sessionsBody()
+  if (current === 'agents') tabHints = agentHints
 
-  // The keys, only while the panel has the keyboard.
+  // The keys, only while the panel has the keyboard, all lowercase: one dim line under the boxes, each tab's own (the
+  // Sessions tab's ends in the awake switch).
   const keys = e.props.isFocused && (
-    <Text key="pane-keys" dimColor wrap="truncate-end">
-      {`1-${tabs.length} tabs${
-        current === 'agents' ? ' · j k helpers · Enter opens' : current === 'changes' ? ' · Enter opens a file or folds a folder' : current === 'learn' ? ' · r t views · e explains' : ''
-      } · Esc to the prompt`}
-    </Text>
+    <Box key="pane-keys" flexDirection="row">
+      <Box key="pane-keys-hints" flexShrink={1}>
+        <Text dimColor wrap="truncate-end">{tabHints}</Text>
+      </Box>
+      {awakeHint !== undefined && <Text key="pane-keys-gap" dimColor>{'   '}</Text>}
+      {awakeHint}
+    </Box>
   )
 
-  // Every tab shows what the band does (the usage card on top): the slot above the prompt steps aside while the
+  // Every tab shows what the band does (the meters at the foot): the slot above the prompt steps aside while the
   // panel is shown.
   core.showBandInPane()
 
   return (
     <Box flexDirection="column" width={width} minHeight={e.props.scroll?.bodyRows}>
       {header}
-      {current !== 'agents' && usageCardOf([])}
       {body}
-      {keys && <Box key="pane-keys-row" marginTop={1}>{keys}</Box>}
+      {meterFooter(current === 'agents' ? footerNotes : [])}
+      {keys && <Box key="pane-keys-row" paddingLeft={1}>{keys}</Box>}
     </Box>
   )
 }

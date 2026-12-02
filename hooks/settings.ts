@@ -10,40 +10,52 @@ import { asKeepWarmMode } from './cache'
 export type Settings = {
   /** Whether the lead duck is on when a session starts. Off: plain Claude until /duckherd on, for that session. */
   startOn: boolean
-  /** Quick looks (Read, Grep, Bash ...) the lead duck gets per request before it must hand work to a helper. */
+  /** Quick looks (Read, web, other commands; searches that list files or matches, such as Glob and Grep without output_mode content, and status commands are free; commands that print a file's content count) the lead duck gets per request before it must hand work to a helper. */
   quickLooks: number
+  /** Changed lines the lead duck may edit itself per request, in one existing file; 0 sends every edit to a helper. */
+  leadEditLines: number
   /** The 5-hour usage window's percent at which the throttle tightens. */
   throttleFiveHour: number
   /** How many points past the weekly pace (percent used above percent of the week gone) before the throttle tightens. */
   throttleWeekMargin: number
-  /** Keep-warm's starting mode; /keep-warm still changes it, and the choice made there is remembered. */
+  /** Keep-warm's starting mode; /duckherd keep-warm still changes it, and the choice made there is remembered. */
   keepWarm: KeepWarmMode
-  /** The lead duck's own effort at start; /chat-effort still changes it. */
+  /** The lead duck's own effort at start; edit it here. */
   chatEffort: ChatEffort
+  /** Usage throttle: 'on' or 'off' (set in /config). */
+  throttle: 'on' | 'off'
+  /** Which model helpers run on: auto (the lead duck picks), haiku, sonnet or opus. */
+  helperModel: string
   /** The cmux command line to use, or '' to find it (CMUX_BUNDLED_CLI_PATH, else the usual place). */
   cmuxPath: string
-  /** Whether the ducks' sounds are on at start; /crew on|off still changes it. */
+  /** Whether the ducks' sounds are on at start; /duckherd crew on|off still changes it. */
   sounds: boolean
   /** A folder with extra themes (the format is in themes.ts), or ''. Other installed plugins' themes are found without it. */
   themesDir: string
-  /** The theme drawn at start: 'ducks', or the id of a theme found. /crew theme still changes it. */
+  /** The theme drawn at start: 'ducks', or the id of a theme found. /duckherd crew theme still changes it. */
   theme: string
+  /** Whether keep-awake starts on: the machine is kept from sleeping while the lead duck or a helper works. */
+  keepAwake: boolean
   /** Whether a small status file per lead duck is written to ~/.claude/duckherd/dashboard/ for outside tools. Off by default. */
   statusFiles: boolean
 }
 
 export const DEFAULTS: Settings = {
   startOn: true,
-  quickLooks: 3,
+  quickLooks: 6,
+  leadEditLines: 30,
   throttleFiveHour: 80,
   throttleWeekMargin: 10,
-  keepWarm: 'auto',
-  chatEffort: 'auto',
+  keepWarm: 'off',
+  chatEffort: 'off',
+  throttle: 'on',
+  helperModel: 'auto',
   cmuxPath: '',
   sounds: true,
   themesDir: '',
   theme: 'ducks',
   statusFiles: false,
+  keepAwake: false,
 }
 
 type Raw = Readonly<Record<string, unknown>>
@@ -72,15 +84,19 @@ export function readSettings(options: Raw): Settings {
   return {
     startOn: flag(options.startOn, DEFAULTS.startOn),
     quickLooks: whole(options.quickLooks, DEFAULTS.quickLooks, 0, 20),
+    leadEditLines: whole(options.leadEditLines, DEFAULTS.leadEditLines, 0, 100),
     throttleFiveHour: whole(options.throttleFiveHour, DEFAULTS.throttleFiveHour, 1, 100),
     throttleWeekMargin: whole(options.throttleWeekMargin, DEFAULTS.throttleWeekMargin, 0, 100),
     keepWarm: asKeepWarmMode(text(options.keepWarm).toLowerCase(), DEFAULTS.keepWarm),
     chatEffort: asChatEffort(options.chatEffort, DEFAULTS.chatEffort),
+    throttle: text(options.throttle).toLowerCase() === 'off' ? 'off' : 'on',
+    helperModel: ['haiku', 'sonnet', 'opus'].includes(text(options.helperModel).toLowerCase()) ? text(options.helperModel).toLowerCase() : DEFAULTS.helperModel,
     cmuxPath: text(options.cmuxPath),
     sounds: flag(options.sounds, DEFAULTS.sounds),
     themesDir: text(options.themesDir),
     theme: theme === '' ? DEFAULTS.theme : theme.toLowerCase(),
     statusFiles: flag(options.statusFiles, DEFAULTS.statusFiles),
+    keepAwake: flag(options.keepAwake, DEFAULTS.keepAwake),
   }
 }
 
